@@ -47,6 +47,18 @@ function prep(scene) {
   const ji = geo.attributes.skinIndex, wi = geo.attributes.skinWeight;
   const boneNames = body.skeleton.bones.map(b => b.name);
   const weightOf = (i, set) => { let s = 0; for (let k = 0; k < 4; k++) if (set.has(boneNames[ji.getComponent(i, k)])) s += wi.getComponent(i, k); return s; };
+  // women: slimmer arms (pull the arm surface toward the bone line, bind pose)
+  if (/Female/i.test(body.name)) {
+    const mw = body.matrixWorld, mi = mw.clone().invert(), w = V(), c = V(), seg = new THREE.Line3();
+    for (const sd of ['l', 'r']) {
+      const parts = [[new Set(['upperarm_' + sd]), rest['upperarm_' + sd].p, rest['lowerarm_' + sd].p, .16], [new Set(['lowerarm_' + sd]), rest['lowerarm_' + sd].p, rest['hand_' + sd].p, .1]];
+      for (const [set, a, b, k] of parts) {
+        seg.set(a, b);
+        for (let i = 0; i < n; i++) { const wt = weightOf(i, set); if (wt < .05) continue; w.fromBufferAttribute(pos, i).applyMatrix4(mw); seg.closestPointToPoint(w, true, c); w.lerp(c, k * wt).applyMatrix4(mi); pos.setXYZ(i, w.x, w.y, w.z); }
+      }
+    }
+    pos.needsUpdate = true; geo.computeVertexNormals();
+  }
   // head surface (in Head-bone local space) for fitting hair and hats
   const head = bones.Head, headInv = head.matrixWorld.clone().invert();
   const hs = new Set(['Head']), tri = [];
@@ -91,7 +103,13 @@ function headR(B, dir) {
 const sdir = (pol, az) => V(Math.sin(pol) * Math.sin(az), Math.cos(pol), Math.sin(pol) * Math.cos(az));
 
 // ---------- textures ----------
-let strandTex = null, fabricTex = null, knitTex = null;
+let strandTex = null, fabricTex = null, knitTex = null, fadeT = null;
+function fadeTex() { // alpha: solid, then thinning out toward the hairline (v = 1)
+  if (fadeT) return fadeT;
+  const c = document.createElement('canvas'); c.width = 4; c.height = 64; const x = c.getContext('2d');
+  const g = x.createLinearGradient(0, 0, 0, 64); g.addColorStop(0, '#fff'); g.addColorStop(.78, '#fff'); g.addColorStop(1, '#000');
+  x.fillStyle = g; x.fillRect(0, 0, 4, 64); fadeT = new THREE.CanvasTexture(c); fadeT.flipY = false; return fadeT;
+}
 function canvasTex(w, h, draw, rep = 1) {
   const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
   const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep, rep); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
@@ -197,7 +215,7 @@ vec3 faceDisp(vec3 p) {
   float gn = exp(-dot(p - nb, p - nb) / (.03 * .03)) * smoothstep(uMou.y - .03, uMou.y, p.z);
   d += (p - nb) * uS2.x * .8 * gn;
   float lipB = exp(-pow(p.y - uMou.x, 2.) / (.009 * .009)) * exp(-pow(max(ax - uMou.z * .7, 0.), 2.) / (.01 * .01)) * smoothstep(uMou.y - .02, uMou.y, p.z);
-  d += vec3(0., sign(p.y - uMou.x) * .004, .005) * uS2.y * lipB;
+  d += vec3(0., sign(p.y - uMou.x) * .007, .01) * uS2.y * lipB;
   vec3 cb = vec3(sd * .048, uEye.y - .03, uMou.y - .03);
   d += exp(-dot(p - cb, p - cb) / (.022 * .022)) * vec3(sd * .007, .002, .006) * uS2.z;
   // whole-mouth band: both lips move together, more toward the corners (smooth curve, no local bumps)
@@ -237,11 +255,34 @@ function patchFace(sh, U, hasRest) {
   sh.vertexShader = (hasRest ? '' : 'attribute vec3 restP;\n') + FACE_GLSL + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed += faceDisp(restP);');
 }
 
+// makeup (women) / jaw shading (men), painted into the skin
+function genderGLSL(B, a) {
+  const e = B.lm.eye, m = B.lm.mouth, ex = f3(e.x), ey = f3(e.y), ez = f3(e.z), my = f3(m.x), mz = f3(m.y), mw = f3(m.z);
+  if (a.body === 'f') return `{ vec3 p = vRest; float ax = abs(p.x), fr = smoothstep(${mz} - .05, ${mz} - .02, p.z);
+    float lip = (1. - smoothstep(.0105, .0145, abs(p.y - (${my} - .0035)) + max(ax - ${mw} * .5, 0.) * .45)) * (1. - smoothstep(${mw} + .001, ${mw} + .007, ax)) * smoothstep(${mz} - .026, ${mz} - .012, p.z);
+    float L0 = dot(diffuseColor.rgb, vec3(.2126, .7152, .0722));
+    float up = smoothstep(${my} - .003, ${my} + .002, p.y);
+    vec3 lipC = mix(vec3(.55, .1, .16), vec3(.82, .24, .3), up);
+    diffuseColor.rgb = mix(diffuseColor.rgb, lipC, lip * .8);
+    totalEmissiveRadiance += vec3(.32, .07, .09) * lip * up;
+    float bl = exp(-(pow(ax - .046, 2.) + pow(p.y - (${ey} - .036), 2.)) / (.017 * .017)) * fr;
+    diffuseColor.rgb *= mix(vec3(1.), vec3(1.1, .86, .88), bl * .7);
+    float lid = smoothstep(${ey} + .002, ${ey} + .007, p.y) * (1. - smoothstep(${ey} + .014, ${ey} + .022, p.y)) * exp(-pow(ax - ${ex}, 2.) / (.016 * .016)) * smoothstep(${ez} - .025, ${ez} - .01, p.z);
+    diffuseColor.rgb *= mix(vec3(1.), vec3(.78, .66, .66), lid * .8);
+    float liner = (1. - smoothstep(.0018, .0035, abs(p.y - (${ey} + .0055 + max(ax - ${ex} - .008, 0.) * .35)))) * smoothstep(${ex} - .016, ${ex} - .01, ax) * (1. - smoothstep(${ex} + .02, ${ex} + .026, ax)) * smoothstep(${ez} - .02, ${ez} - .008, p.z);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.05, .03, .03), liner * .85); }`;
+  return `{ vec3 p = vRest; float ax = abs(p.x);
+    float jw = smoothstep(${my} - .075, ${my} - .06, p.y) * (1. - smoothstep(${my} + .005 + ax * .25, ${my} + .03 + ax * .3, p.y)) * smoothstep(${mz} - .12, ${mz} - .07, p.z) * (1. - (1. - smoothstep(.006, .012, abs(p.y - ${my}))) * (1. - smoothstep(${mw} - .004, ${mw} + .006, ax)));
+    float n = fract(sin(dot(floor(p * 1600.), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+    diffuseColor.rgb *= mix(vec3(1.), vec3(.8, .8, .84), jw * (.45 + .3 * n)); }`;
+}
+
 // facial hair painted into the skin (so it moves with every expression and never floats)
 function beardGLSL(B, a) {
   if (a.facial === 'none' || a.facial === undefined) return '';
   const m = B.lm.mouth, my = f3(m.x), mz = f3(m.y), mw = f3(m.z), hc = new THREE.Color(a.hairColor);
-  const col = `vec3(${f3(hc.r * .55)}, ${f3(hc.g * .55)}, ${f3(hc.b * .55)})`;
+  hc.lerp(new THREE.Color('#2a1d15'), .55); // keep beards believable even with dyed hair
+  const col = `vec3(${f3(hc.r * .7)}, ${f3(hc.g * .7)}, ${f3(hc.b * .7)})`;
   const must = `smoothstep(${my} + .0035 - ax * .12, ${my} + .0065 - ax * .12, p.y) * (1. - smoothstep(${my} + .015 - ax * .3, ${my} + .021 - ax * .3, p.y)) * (1. - smoothstep(${mw} + .0, ${mw} + .009, ax))`;
   const chin = `smoothstep(${my} - .056, ${my} - .046, p.y) * (1. - smoothstep(${my} - .016, ${my} - .011, p.y)) * (1. - smoothstep(.016, .026, ax))`;
   const jaw = `smoothstep(${my} - .072, ${my} - .056, p.y) * (1. - (1. - smoothstep(.006, .01, abs(p.y - ${my}))) * (1. - smoothstep(${mw} - .004, ${mw} + .004, ax))) * (1. - smoothstep(${my} - .006 + ax * .25, ${my} + .012 + ax * .3, p.y)) * smoothstep(${mz} - .14, ${mz} - .1, p.z)`;
@@ -269,21 +310,26 @@ const hairline = (front, side, back) => az => { const c = Math.cos(az); return c
 
 function buildHair(B, a, hm, add) {
   const H = a.hair, top = headR(B, Y), hatted = a.hat !== 'none';
+  const capM = hm.clone(); capM.alphaMap = fadeTex(); capM.alphaHash = true;
   const cap = (front = 1.0, side = 1.42, back = 1.95, th = .014, vol = .012) =>
-    (vol = hatted ? Math.min(vol, .004) : vol, add(surfGeo(B, 0, 0, -Math.PI, Math.PI, (pol, az, t) => th + vol * Math.cos(pol * .9) ** 2 * (1 - t * .6), 64, 22, hairline(front, side, back)), hm));
+    (vol = hatted ? Math.min(vol, .004) : vol, add(surfGeo(B, 0, 0, -Math.PI, Math.PI, (pol, az, t) => th + vol * Math.cos(pol * .9) ** 2 * (1 - t * .6), 64, 22, hairline(front, side, back)), capM));
   if (H === 'bald') return;
   if (H === 'short') cap(1.02, 1.38, 1.9, .012, .014);
   else if (H === 'side') { cap(1.05, 1.4, 1.9, .013, .02); const sw = add(surfGeo(B, .2, .95, -.2, 1.3, (pol, az) => .028 * Math.sin(pol * 2.4) + .012, 20, 10), hm); }
   else if (H === 'curly') {
-    cap(.98, 1.45, 1.95, .02, .03);
+    cap(.98, 1.45, 1.95, hatted ? .008 : .02, .03);
     const ball = new THREE.SphereGeometry(.026, 10, 8);
-    for (let i = 0; i < 70; i++) { const pol = Math.acos(1 - Math.random() * 1.1), az = Math.random() * Math.PI * 2 - Math.PI; if (pol > hairline(.95, 1.4, 1.9)(az) || (hatted && pol < 1.3)) continue; const d = sdir(pol, az); add(ball, hm).position.copy(B.hc).addScaledVector(d, headR(B, d) + .03); }
+    for (let i = 0; i < 70; i++) { const pol = Math.acos(1 - Math.random() * 1.1), az = Math.random() * Math.PI * 2 - Math.PI; if (pol > hairline(.95, 1.4, 1.9)(az) || (hatted && pol < 1.6)) continue; const d = sdir(pol, az); add(ball, hm).position.copy(B.hc).addScaledVector(d, headR(B, d) + .03); }
   } else if (H === 'mohawk') {
     cap(1.0, 1.5, 1.9, .003, 0).material = hm.clone(); // shaved sides: barely-there layer
     if (!hatted) for (const az of [0, Math.PI]) add(surfGeo(B, az ? 0 : .95, az ? 1.7 : 0, az - .2, az + .2, (pol, a2) => .012 + .06 * Math.abs(Math.cos((a2 - az) / .2 * Math.PI / 2)) ** 1.5 * Math.min(1, (az ? 1.75 - pol : pol + .1) * 2.5), 12, 16), hm);
   } else {
     // long hair family: full cap + something hanging down
-    cap(1.0, 1.55, 2.15, .014, .016);
+    cap(1.1, 1.6, 2.15, .014, .016);
+    // curtain bangs: parted in the middle, short at the centre, sweeping down to the temples
+    const bang = s => add(surfGeo(B, .25, 0, s > 0 ? .005 : -1.3, s > 0 ? 1.3 : -.005, (pol, az, t) => .015 + .012 * Math.sin(t * Math.PI * .8) * Math.min(1, Math.abs(az) * 3) - .009 * t * t, 20, 14,
+      az => .95 + .6 * Math.min(1, Math.abs(az) / 1.3) ** .75), hm);
+    bang(1); bang(-1);
     if (H === 'long') {
       const g = new THREE.BufferGeometry(), pos = [], uv = [], ind = [], nu = 36, nv = 12, L = .3;
       for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
@@ -401,10 +447,11 @@ export function buildHuman(a, g, opts = {}) {
       { vec3 W = vec3(.2126, .7152, .0722); float L = dot(diffuseColor.rgb, W), Lr = dot(uRef, W);
         vec3 chroma = diffuseColor.rgb / max(L, 1e-4), rc = uRef / Lr;
         diffuseColor.rgb = uSkin * (L / Lr) * mix(vec3(1.), chroma / rc, .6); }
+      ${genderGLSL(B, a)}
       ${beardGLSL(B, a)}`);
   };
-  sm.customProgramCacheKey = () => 'skin' + a.facial + a.hairColor;
-  if (brows) { brows.material = brows.material.clone(); brows.material.color.set(a.hairColor).multiplyScalar(1.4); }
+  sm.customProgramCacheKey = () => 'skin' + a.body + a.facial + a.hairColor;
+  if (brows) { brows.material = brows.material.clone(); brows.material.color.set(a.hairColor).multiplyScalar(a.body === 'f' ? 1.15 : .85); if (a.body === 'f') { brows.material.transparent = true; brows.material.opacity = .6; } }
   // clothes
   const top = std(a.top, { map: fabric() }), white = std('#f1efe9', { map: fabric() });
   const pantsCol = a.outfit === 'suit' ? new THREE.Color('#1c1d22') : new THREE.Color(PANTS[a.outfit]);
@@ -424,13 +471,14 @@ export function buildHuman(a, g, opts = {}) {
     sh.vertexShader = 'attribute vec3 restP;\nvarying vec3 vRest;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = restP;');
     sh.fragmentShader = 'varying vec3 vRest;\n' + sh.fragmentShader.replace('void main() {', `void main() {\n{ vec3 p = vRest; if (${hide}) discard; }`);
   })(sm.onBeforeCompile);
-  sm.customProgramCacheKey = () => 'skin' + a.facial + a.hairColor + hide;
+  sm.customProgramCacheKey = () => 'skin' + a.body + a.facial + a.hairColor + hide;
   const FU = faceUniforms(B);
   const FACE = { oval: [-.25, -.35, .3, .2], round: [.35, .25, -.35, -.35], square: [.2, .7, -.1, 0], long: [-.35, -.1, .5, .7], heart: [.1, -.6, .45, .1] }[a.head] || [0, 0, 0, 0];
-  FU.uS1.value.set(...FACE);
-  FU.uS2.value.x = { small: -.6, normal: 0, big: .7 }[a.nose] ?? 0;
-  FU.uS2.value.y = { thin: -.8, normal: 0, full: 1 }[a.lips] ?? 0;
-  FU.uS2.value.z = a.head === 'square' || a.head === 'heart' ? .6 : a.head === 'round' ? -.3 : 0;
+  const GB = a.body === 'f' ? [-.1, -.25, -.4, -.25, -.15, -.5, .25] : [.05, .45, .15, .05, .05, -.2, .35];
+  FU.uS1.value.set(FACE[0] + GB[0], FACE[1] + GB[1], FACE[2] + GB[2], FACE[3] + GB[3]);
+  FU.uS2.value.x = ({ small: -.6, normal: 0, big: .7 }[a.nose] ?? 0) + GB[4];
+  FU.uS2.value.y = ({ thin: -.8, normal: 0, full: 1 }[a.lips] ?? 0) + GB[5];
+  FU.uS2.value.z = (a.head === 'square' || a.head === 'heart' ? .6 : a.head === 'round' ? -.3 : 0) + GB[6];
   // eye colour: recolour the iris, keep the white
   if (eyes && a.eyeColor && a.eyeColor !== 'brown') {
     const ec = new THREE.Color({ dark: '#2a1a10', blue: '#3f7fd0', green: '#4f8f4a', gray: '#8a9aa6', hazel: '#8a6a2a' }[a.eyeColor] || '#6b4226');
