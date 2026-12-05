@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>홀덤 하우스</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/*
+VOICE: 밤의 카드룸. 따뜻한 조명, 짙은 초록 펠트, 버건디 의자, 금색 포인트.
+IDEA: 테이블에 앉아 있는 1인칭 시점 자체가 화면. UI는 테이블 위 칩과 카드처럼 얹힌다.
+PICTURE: 3D 카드룸 전체 화면.
+COLOUR and TYPE: 펠트 #0d6b3f, 버건디 #6e1b23, 금 #ffd166, 잉크 #f4efe6 / Black Han Sans + Noto Sans KR.
+LAYOUT: 로비는 아바타 미리보기 + 입장 폼, 게임은 상단 정보, 하단 내 카드와 베팅, 오른쪽 게시판 서랍.
+*/
+:root{--felt:#0d6b3f;--felt2:#0a5131;--wine:#6e1b23;--gold:#ffd166;--ink:#f4efe6;--dim:#b9b2a6;--panel:rgba(16,13,11,.86);--line:rgba(255,255,255,.12)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#120d0b;color:var(--ink);font:16px/1.5 "Noto Sans KR","Apple SD Gothic Neo",system-ui,sans-serif;overflow:hidden}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer;border:0;border-radius:12px;min-height:44px;padding:0 16px;background:#2b2420;color:var(--ink);font-weight:700}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+.gold{background:var(--gold);color:#1d1408}
+.green{background:var(--felt);color:#fff}
+.wine{background:var(--wine);color:#fff}
+.ghost{background:rgba(255,255,255,.08)}
+input,textarea{background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:16px;min-height:44px;width:100%}
+h1,h2{font-family:"Black Han Sans","Noto Sans KR",sans-serif;font-weight:400;margin:0;line-height:1.05}
+.hidden{display:none!important}
+label{font-size:14px;color:var(--dim)}
+
+/* lobby */
+#lobby{position:fixed;inset:0;overflow:auto;background:radial-gradient(ellipse at 50% 120%,#0d6b3f 0,#0a3f27 38%,#120d0b 75%)}
+.lob{max-width:1040px;margin:0 auto;padding:clamp(24px,5vw,56px) max(5vw,16px);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:clamp(20px,4vw,48px);align-items:center;min-height:100%}
+.brand h1{font-size:clamp(44px,7vw,76px);color:var(--gold);letter-spacing:.01em}
+.brand p{color:var(--dim);margin:10px 0 0;max-width:30em}
+.me{margin-top:24px;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:24px;padding:16px;display:grid;grid-template-columns:160px 1fr;gap:16px;align-items:center}
+.me canvas{width:160px;height:200px;display:block;border-radius:18px;background:radial-gradient(circle at 50% 30%,#2a5a43,#10231a)}
+.forms{display:grid;gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:20px;display:grid;gap:12px}
+.card h2{font-size:26px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+.row>*{flex:1 1 120px}
+.code{text-transform:uppercase;letter-spacing:.3em;font-weight:700;font-size:22px;text-align:center}
+.note{font-size:13px;color:var(--dim)}
+.err{color:#ff8a8a;font-size:14px;min-height:1.2em}
+@media(max-width:760px){.lob{grid-template-columns:1fr}.me{grid-template-columns:120px 1fr}.me canvas{width:120px;height:150px}}
+
+/* game */
+#game{position:fixed;inset:0}
+#view{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#view:active{cursor:grabbing}
+.top{position:absolute;top:0;left:0;right:0;display:flex;gap:8px;align-items:center;padding:calc(10px + env(safe-area-inset-top)) 12px 10px;pointer-events:none;flex-wrap:wrap}
+.top>*{pointer-events:auto}
+.chip{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:6px 14px;display:flex;gap:8px;align-items:center;min-height:44px;font-size:15px}
+.chip b{color:var(--gold);letter-spacing:.15em}
+.chip.gold{background:var(--gold);color:#1d1408;font-weight:700}
+.chip button{min-height:32px;padding:0 10px;border-radius:999px;font-size:13px}
+.sp{flex:1}
+#stage{font-weight:700}
+#boardStrip{display:flex;gap:4px}
+.mc{width:30px;height:42px;border-radius:5px;background:#fbfaf6;color:#16161a;font-weight:700;font-size:13px;display:grid;place-items:center;line-height:1}
+.mc.r{color:#c8102e}
+.bottom{position:absolute;left:0;right:0;bottom:0;padding:10px 12px calc(12px + env(safe-area-inset-bottom));display:flex;gap:12px;align-items:end;justify-content:center;pointer-events:none;flex-wrap:wrap}
+.bottom>*{pointer-events:auto}
+.mine{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:10px 14px;display:flex;gap:12px;align-items:center}
+.mine .cards{display:flex;gap:6px}
+.bc{width:56px;height:80px;border-radius:8px;background:#fbfaf6;color:#16161a;display:grid;place-items:center;font:700 22px/1 Georgia,serif;box-shadow:0 4px 12px rgba(0,0,0,.4)}
+.bc.r{color:#c8102e}
+.bc.back{background:repeating-linear-gradient(45deg,#9b1c24 0 6px,#b4313a 6px 12px);border:3px solid #fbfaf6}
+.mine .info{display:grid;gap:2px}
+.mine .nick{font-weight:700}
+.mine .chips{color:#9fe0b5;font-weight:700}
+.mine .hn{color:var(--gold);font-size:14px}
+.acts{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:10px;display:grid;gap:8px;width:min(520px,100%)}
+.acts .btns{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.acts .btns button{min-height:52px;font-size:17px}
+.raise{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.raise input[type=range]{flex:1 1 160px;accent-color:var(--gold);min-height:auto;padding:0;border:0;background:none}
+.raise input[type=number]{width:110px;flex:none}
+.raise button{min-height:36px;padding:0 10px;font-size:13px;flex:none}
+.timer{height:5px;border-radius:5px;background:rgba(255,255,255,.12);overflow:hidden}
+.timer i{display:block;height:100%;background:var(--gold);width:100%}
+.wait{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#log{position:absolute;left:12px;bottom:calc(120px + env(safe-area-inset-bottom));width:240px;font-size:13px;color:var(--dim);pointer-events:none;text-shadow:0 1px 3px #000}
+#log div{padding:1px 0}
+#banner{position:absolute;left:50%;top:22%;transform:translateX(-50%);background:rgba(16,13,11,.9);border:2px solid var(--gold);border-radius:20px;padding:14px 24px;text-align:center;max-width:min(90vw,520px);pointer-events:none}
+#banner h2{color:var(--gold);font-size:30px}
+#toasts{position:absolute;top:70px;left:50%;transform:translateX(-50%);display:grid;gap:6px;pointer-events:none;width:min(92vw,420px)}
+#toasts div{background:rgba(0,0,0,.75);border-radius:12px;padding:8px 14px;font-size:14px;text-align:center;animation:fade 4s forwards}
+@keyframes fade{0%{opacity:0;transform:translateY(-6px)}8%{opacity:1;transform:none}85%{opacity:1}100%{opacity:0}}
+@media(prefers-reduced-motion:reduce){#toasts div{animation:none}}
+.hint{position:absolute;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));font-size:12px;color:var(--dim);pointer-events:none}
+@media(max-width:700px){#log{display:none}.hint{display:none}.bc{width:44px;height:64px;font-size:18px}#boardStrip{display:none}}
+
+/* board drawer */
+#boardPanel{position:absolute;top:0;right:0;bottom:0;width:min(380px,100%);background:#17120f;border-left:1px solid var(--line);display:flex;flex-direction:column;transform:translateX(100%);transition:transform .25s;z-index:5}
+#boardPanel.open{transform:none}
+@media(min-width:900px){#game.bopen .top,#game.bopen .bottom{right:380px}#game.bopen .hint{display:none}}
+.bhd{display:flex;align-items:center;gap:8px;padding:calc(12px + env(safe-area-inset-top)) 14px 12px;border-bottom:1px solid var(--line)}
+.bhd h2{font-size:24px;flex:1}
+#posts{flex:1;overflow:auto;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.post{background:rgba(255,255,255,.05);border-radius:14px;padding:10px 12px;display:grid;grid-template-columns:36px 1fr;gap:10px}
+.post img{width:36px;height:36px;border-radius:50%}
+.post .meta{font-size:13px;color:var(--dim);display:flex;gap:8px;align-items:center}
+.post .meta b{color:var(--ink)}
+.post .txt{white-space:pre-wrap;overflow-wrap:anywhere}
+.post .del{min-height:24px;padding:0 8px;font-size:12px;margin-left:auto;background:none;color:var(--dim)}
+.empty{color:var(--dim);text-align:center;margin:auto;font-size:14px}
+.bform{padding:12px 14px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);display:grid;gap:8px}
+.bform textarea{resize:none;height:76px}
+.badge{background:#e0453a;color:#fff;border-radius:999px;padding:0 7px;font-size:12px;margin-left:4px}
+
+/* avatar modal */
+#avModal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center;z-index:20;padding:12px}
+.avbox{background:#1a1512;border:1px solid var(--line);border-radius:24px;width:min(860px,100%);max-height:calc(100vh - 24px);display:flex;flex-direction:column;overflow:hidden}
+.avhd{display:flex;gap:8px;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.avhd h2{font-size:26px;flex:1}
+.tabs{display:flex;gap:6px;padding:10px 16px 0;flex-wrap:wrap}
+.tabs button{min-height:38px;border-radius:999px;font-size:14px;background:rgba(255,255,255,.06)}
+.tabs button[aria-selected=true]{background:var(--gold);color:#1d1408}
+.avbody{display:grid;grid-template-columns:220px minmax(0,1fr);gap:16px;padding:16px;overflow:auto}
+.avbody canvas{width:220px;height:280px;border-radius:18px;background:radial-gradient(circle at 50% 30%,#2a5a43,#10231a)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:10px;align-content:start}
+.tile{background:rgba(255,255,255,.05);border:2px solid transparent;border-radius:16px;padding:8px;display:grid;gap:4px;justify-items:center;font-size:13px;min-height:auto}
+.tile img{width:64px;height:64px;border-radius:50%}
+.tile[aria-pressed=true]{border-color:var(--gold)}
+.tile small{color:var(--dim);font-weight:400}
+.ed{display:grid;gap:12px}
+.opt{display:flex;gap:6px;flex-wrap:wrap}
+.opt button{min-height:36px;padding:0 12px;font-size:13px;border-radius:999px;background:rgba(255,255,255,.06);font-weight:500}
+.opt button[aria-pressed=true]{background:var(--gold);color:#1d1408}
+.sw{display:flex;gap:6px;flex-wrap:wrap}
+.sw button{width:32px;height:32px;min-height:32px;padding:0;border-radius:50%;border:2px solid rgba(255,255,255,.2)}
+.sw button[aria-pressed=true]{border:3px solid var(--gold);transform:scale(1.1)}
+.avft{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line);flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:640px){.avbody{grid-template-columns:1fr}.avbody canvas{width:100%;height:220px}}
+#setModal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center;z-index:20;padding:12px}
+</style>
+</head>
+<body>
+<section id="lobby">
+  <div class="lob">
+    <div class="brand">
+      <h1>홀덤 하우스</h1>
+      <p>친구와 둥근 테이블에 둘러앉아 즐기는 1인칭 텍사스 홀덤. 방을 만들고 방 코드를 공유하면 최대 6명까지 함께 플레이할 수 있어요.</p>
+      <div class="me">
+        <canvas id="lobPrev" width="160" height="200"></canvas>
+        <div style="display:grid;gap:10px">
+          <label for="nick">닉네임</label>
+          <input id="nick" maxlength="12" placeholder="닉네임 (최대 12자)" autocomplete="off">
+          <button class="ghost" id="lobAv">외형 고르기 / 만들기</button>
+        </div>
+      </div>
+    </div>
+    <div class="forms">
+      <div class="card">
+        <h2>방 만들기</h2>
+        <div class="row">
+          <div><label for="cBB">빅 블라인드</label><input id="cBB" type="number" value="20" min="2"></div>
+          <div><label for="cChips">시작 칩</label><input id="cChips" type="number" value="1000" min="100"></div>
+          <div><label for="cSec">턴 시간(초)</label><input id="cSec" type="number" value="30" min="10" max="120"></div>
+        </div>
+        <button class="gold" id="create">새 방 만들기</button>
+      </div>
+      <div class="card">
+        <h2>방 참가하기</h2>
+        <div class="row">
+          <input id="jcode" class="code" maxlength="5" placeholder="코드" autocomplete="off" aria-label="방 코드">
+          <button class="green" id="join" style="flex:0 0 120px">참가</button>
+        </div>
+      </div>
+      <div class="err" id="lobErr" role="alert"></div>
+      <p class="note">가상 칩으로만 하는 게임이에요. 방장의 브라우저가 방을 운영하니 방장이 창을 닫으면 방이 닫혀요. 게시판과 공유 외형은 방장 브라우저에 저장돼요.</p>
+    </div>
+  </div>
+</section>
+
+<section id="game" class="hidden">
+  <canvas id="view" aria-label="포커 테이블 1인칭 화면. 드래그하거나 방향키로 고개를 돌릴 수 있어요"></canvas>
+  <div class="top">
+    <div class="chip">방 <b id="roomCode">-----</b><button class="ghost" id="copyLink">링크 복사</button></div>
+    <div class="chip"><span id="stage">대기 중</span><span id="potTxt"></span><div id="boardStrip"></div></div>
+    <div class="sp"></div>
+    <button class="chip gold hidden" id="hostStart">게임 시작</button>
+    <button class="chip hidden" id="hostSet">설정</button>
+    <button class="chip" id="avBtn">외형</button>
+    <button class="chip" id="boardBtn">게시판<span id="unread" class="badge hidden">0</span></button>
+    <button class="chip" id="leave">나가기</button>
+  </div>
+  <div id="toasts" aria-live="polite"></div>
+  <div id="banner" class="hidden"></div>
+  <div id="log"></div>
+  <div class="bottom">
+    <div class="mine">
+      <div class="cards" id="myCards"></div>
+      <div class="info">
+        <span class="nick" id="myNick"></span>
+        <span class="chips" id="myChips"></span>
+        <span class="hn" id="myHand"></span>
+      </div>
+    </div>
+    <div class="acts hidden" id="acts">
+      <div class="timer"><i id="timerBar"></i></div>
+      <div class="raise" id="raiseRow">
+        <input type="range" id="rSlider" aria-label="레이즈 금액">
+        <input type="number" id="rNum" aria-label="레이즈 금액 입력">
+        <button class="ghost" data-r="min">최소</button>
+        <button class="ghost" data-r="half">½팟</button>
+        <button class="ghost" data-r="pot">팟</button>
+        <button class="ghost" data-r="max">올인</button>
+      </div>
+      <div class="btns">
+        <button class="wine" id="bFold">폴드 <small>F</small></button>
+        <button class="green" id="bCall">체크</button>
+        <button class="gold" id="bRaise">레이즈</button>
+      </div>
+    </div>
+    <div class="wait hidden" id="wait"></div>
+  </div>
+  <div class="hint">드래그 또는 ←→↑↓ 로 고개 돌리기 · 더블클릭으로 정면</div>
+
+  <aside id="boardPanel" aria-label="방 게시판">
+    <div class="bhd"><h2>방 게시판</h2><button class="ghost" id="boardClose">닫기</button></div>
+    <div id="posts"></div>
+    <form class="bform" id="bform">
+      <textarea id="btext" maxlength="400" placeholder="게시판에 글 남기기 (Enter 등록, Shift+Enter 줄바꿈)"></textarea>
+      <button class="gold" type="submit">등록</button>
+    </form>
+  </aside>
+</section>
+
+<div id="setModal" class="hidden">
+  <div class="card" style="width:min(420px,100%)">
+    <h2>방 설정</h2>
+    <p class="note" style="margin:0">핸드가 끝난 뒤에 적용돼요.</p>
+    <div class="row">
+      <div><label for="sBB">빅 블라인드</label><input id="sBB" type="number" min="2"></div>
+      <div><label for="sChips">시작/리바이 칩</label><input id="sChips" type="number" min="100"></div>
+      <div><label for="sSec">턴 시간(초)</label><input id="sSec" type="number" min="10" max="120"></div>
+    </div>
+    <div class="row"><button class="ghost" id="setCancel">취소</button><button class="gold" id="setSave">저장</button></div>
+  </div>
+</div>
+
+<div id="avModal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="avTitle">
+  <div class="avbox">
+    <div class="avhd"><h2 id="avTitle">외형</h2><button class="ghost" id="avClose">닫기</button></div>
+    <div class="tabs" role="tablist">
+      <button role="tab" data-tab="preset">기본 외형</button>
+      <button role="tab" data-tab="mine">내 외형</button>
+      <button role="tab" data-tab="shared">방 공유 외형</button>
+      <button role="tab" data-tab="make">직접 만들기</button>
+    </div>
+    <div class="avbody">
+      <canvas id="avPrev" width="220" height="280"></canvas>
+      <div id="avPane"></div>
+    </div>
+    <div class="avft">
+      <button class="ghost" id="avExport">코드 복사</button>
+      <button class="green" id="avShare">방에 공유</button>
+      <button class="gold" id="avUse">이 외형 사용</button>
+    </div>
+  </div>
+</div>
+<script>/*BUNDLE*/</script>
+</body>
+</html>

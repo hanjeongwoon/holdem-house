@@ -1,0 +1,434 @@
+import { hostRoom, joinRoom, makeCode } from './net.js';
+import { RoomHost } from './host.js';
+import { PokerScene } from './scene.js';
+import { PRESETS, OPTS, SKINS, COLORS, sanitize, randomAvatar, Preview, faceIcon } from './avatar.js';
+import { bestHand } from './poker.js';
+
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } },
+};
+const NET = new URLSearchParams(location.search).get('net') === 'local' ? 'local' : 'peer';
+let pid = sessionStorage.getItem('khold-pid');
+if (!pid) { pid = 'u' + Math.random().toString(36).slice(2, 12); sessionStorage.setItem('khold-pid', pid); }
+
+const me = { nick: store.get('khold-nick', ''), avatar: sanitize(store.get('khold-avatar', null) || PRESETS[Math.floor(Math.random() * PRESETS.length)]) };
+let myAvatars = store.get('khold-my-avatars', []).map(sanitize);
+let lib = [];
+let conn = null, host = null, hostTransport = null, scene = null;
+let view = null, running = false, hostPid = null, turnLeft = 0, stateAt = 0;
+let posts = [], seenPosts = 0;
+
+// ---------- lobby ----------
+$('nick').value = me.nick;
+const lobPrev = new Preview($('lobPrev')); lobPrev.set(me.avatar);
+const hash = location.hash.replace('#', '').toUpperCase();
+if (/^[A-Z0-9]{5}$/.test(hash)) { $('jcode').value = hash; $('jcode').focus(); }
+const saved = store.get('khold-create', null);
+if (saved) { $('cBB').value = saved.bb; $('cChips').value = saved.startChips; $('cSec').value = saved.turnSeconds; }
+
+function lobErr(t) { $('lobErr').textContent = t; }
+function readNick() {
+  const n = $('nick').value.trim().slice(0, 12);
+  if (!n) { lobErr('닉네임을 입력해 주세요'); $('nick').focus(); return null; }
+  me.nick = n; store.set('khold-nick', n); return n;
+}
+function busy(b) { $('create').disabled = $('join').disabled = b; }
+
+$('create').onclick = async () => {
+  if (!readNick()) return;
+  const settings = { bb: Math.max(2, +$('cBB').value || 20), startChips: Math.max(100, +$('cChips').value || 1000), turnSeconds: Math.min(120, Math.max(10, +$('cSec').value || 30)) };
+  settings.sb = Math.floor(settings.bb / 2);
+  store.set('khold-create', settings);
+  busy(true); lobErr('방을 여는 중…');
+  try { await startHosting(makeCode(), settings); }
+  catch (e) { lobErr('방을 열지 못했어요: ' + e.message + ' (인터넷 연결을 확인해 주세요)'); }
+  busy(false);
+};
+
+async function startHosting(code, settings, tries = 0) {
+  const prev = store.get('khold-room-' + code, null);
+  if (prev?.settings && !settings) settings = prev.settings;
+  let tr;
+  try {
+    tr = await hostRoom(NET, code, {
+      onMsg: (k, m) => host.onMsg(k, m), onOpen: k => host.onOpen(k), onClose: k => host.onClose(k),
+    });
+  } catch (e) {
+    if (e.message === 'id-taken' && tries < 3 && !prev) return startHosting(makeCode(), settings, tries + 1);
+    throw e;
+  }
+  hostTransport = tr;
+  host = new RoomHost(code, settings || {}, (key, msg) => {
+    if (key === 'self') queueMicrotask(() => onMsg(structuredClone(msg)));
+    else tr.send(key, msg);
+  });
+  const hosted = store.get('khold-hosted', []); if (!hosted.includes(code)) { hosted.push(code); store.set('khold-hosted', hosted.slice(-10)); }
+  conn = { send: m => host.onMsg('self', structuredClone(m)), close() { } };
+  enterGame(code);
+  conn.send({ t: 'hello', pid, nick: me.nick, avatar: me.avatar });
+}
+
+$('join').onclick = async () => {
+  if (!readNick()) return;
+  const code = $('jcode').value.trim().toUpperCase();
+  if (!/^[A-Z0-9]{5}$/.test(code)) { lobErr('5자리 방 코드를 입력해 주세요'); return; }
+  busy(true); lobErr('방에 연결하는 중…');
+  try {
+    conn = await joinRoom(NET, code, { onMsg, onClose: () => closed('방장과 연결이 끊겼어요') });
+    enterGame(code);
+    conn.send({ t: 'hello', pid, nick: me.nick, avatar: me.avatar });
+  } catch (e) {
+    if (e.message === 'not-found' && store.get('khold-hosted', []).includes(code)) {
+      lobErr('내가 만들었던 방이라 다시 열게요…');
+      try { await startHosting(code, null); } catch (e2) { lobErr('방을 다시 열지 못했어요: ' + e2.message); }
+    } else lobErr(e.message === 'not-found' ? '그 코드의 방을 찾을 수 없어요. 방장이 방을 열어 두었는지 확인해 주세요.' : e.message === 'timeout' ? '연결 시간이 초과됐어요. 다시 시도해 주세요.' : '연결 오류: ' + e.message);
+  }
+  busy(false);
+};
+$('jcode').addEventListener('keydown', e => { if (e.key === 'Enter') $('join').click(); });
+$('lobAv').onclick = () => openAv();
+
+function closed(msg) {
+  if ($('game').classList.contains('hidden')) return;
+  toast(msg);
+  $('wait').classList.remove('hidden'); $('wait').textContent = msg + ' — 나가기를 눌러 로비로 돌아가세요.';
+  $('acts').classList.add('hidden');
+}
+
+// ---------- game ----------
+let roomCode = '';
+function enterGame(code) {
+  roomCode = code;
+  $('lobby').classList.add('hidden'); $('game').classList.remove('hidden');
+  $('roomCode').textContent = code;
+  history.replaceState(null, '', location.pathname + location.search + '#' + code);
+  scene = new PokerScene($('view'), { onLook: (y, p) => conn?.send({ t: 'look', y: +y.toFixed(3), p: +p.toFixed(3) }) });
+  lobErr('');
+}
+
+function onMsg(m) {
+  if (!m || typeof m !== 'object') return;
+  switch (m.t) {
+    case 'welcome': break;
+    case 'reject': closed(m.reason); break;
+    case 'state': view = m.v; running = m.running; hostPid = m.host; turnLeft = m.turnLeft; stateAt = performance.now(); render(); break;
+    case 'board': posts = Array.isArray(m.posts) ? m.posts : []; renderBoard(); break;
+    case 'lib': lib = (Array.isArray(m.lib) ? m.lib : []).map(sanitize); if (!$('avModal').classList.contains('hidden') && avTab === 'shared') renderAvPane(); break;
+    case 'looks': if (m.looks && typeof m.looks === 'object') { const l = { ...m.looks }; delete l[pid]; scene?.setLooks(l); } break;
+    case 'toast': toast(String(m.text || '')); break;
+  }
+}
+
+function toast(text) {
+  const d = document.createElement('div'); d.textContent = text; $('toasts').append(d);
+  setTimeout(() => d.remove(), 4000);
+  while ($('toasts').children.length > 4) $('toasts').firstChild.remove();
+}
+
+const STAGE = { preflop: '프리플랍', flop: '플랍', turn: '턴', river: '리버', showdown: '쇼다운' };
+const SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' };
+function cardEl(c, cls) {
+  const d = document.createElement('div'); d.className = cls;
+  if (c === '??') { d.classList.add('back'); return d; }
+  d.textContent = (c[0] === 'T' ? '10' : c[0]) + SUIT[c[1]];
+  if (c[1] === 'h' || c[1] === 'd') d.classList.add('r');
+  return d;
+}
+
+function render() {
+  if (!view) return;
+  scene.update(view, pid);
+  const h = view.hand;
+  const mine = view.players.find(p => p.id === pid);
+  const isHost = hostPid === pid;
+  $('hostStart').classList.toggle('hidden', !isHost);
+  $('hostSet').classList.toggle('hidden', !isHost);
+  $('hostStart').textContent = running ? '일시정지' : '게임 시작';
+  $('stage').textContent = h ? `#${h.num} ${STAGE[h.stage]}` : (running ? '다음 핸드 대기' : '대기 중');
+  $('potTxt').textContent = h ? ` · 팟 ${h.pot.toLocaleString()}` : ` · ${view.players.length}/6명`;
+  $('boardStrip').replaceChildren(...(h ? h.board : []).map(c => cardEl(c, 'mc')));
+  // my panel
+  const hs = h && mine ? h.seats[mine.seat] : null;
+  $('myNick').textContent = me.nick + (isHost ? ' (방장)' : '');
+  $('myChips').textContent = mine ? `${mine.chips.toLocaleString()} 칩` + (hs?.bet ? ` · 베팅 ${hs.bet}` : '') : '관전 중';
+  $('myCards').replaceChildren(...(hs && !hs.folded ? hs.hole : []).map(c => cardEl(c, 'bc')));
+  let hn = '';
+  if (hs && hs.hole.length === 2 && hs.hole[0] !== '??') {
+    if (h.board.length >= 3) hn = bestHand([...hs.hole, ...h.board]).name;
+    else hn = hs.hole[0][0] === hs.hole[1][0] ? '포켓 페어' : '';
+    if (hs.folded) hn = '폴드함';
+  }
+  $('myHand').textContent = hn;
+  // actions
+  const la = view.legal;
+  $('acts').classList.toggle('hidden', !la);
+  if (la) {
+    $('bCall').textContent = la.canCheck ? '체크 (C)' : `콜 ${la.toCall.toLocaleString()} (C)`;
+    $('raiseRow').classList.toggle('hidden', !la.canRaise);
+    $('bRaise').disabled = !la.canRaise;
+    const r = $('rSlider'), n = $('rNum');
+    r.min = n.min = la.minRaiseTo; r.max = n.max = la.maxRaiseTo; r.step = 1;
+    if (!(+n.value >= la.minRaiseTo && +n.value <= la.maxRaiseTo) || n.dataset.hand !== String(h.num) + h.stage) { n.value = r.value = la.minRaiseTo; n.dataset.hand = String(h.num) + h.stage; }
+    updRaiseLabel();
+  }
+  // waiting / info
+  let w = '';
+  if (!mine) w = '관전 중이에요. 자리가 나면 다시 참가해 주세요.';
+  else if (mine.chips === 0 && (!hs || h.stage === 'showdown')) w = 'rebuy';
+  else if (!running) w = isHost ? (view.players.length < 2 ? '친구에게 방 링크나 코드를 보내 주세요. 2명 이상이면 게임 시작을 누를 수 있어요.' : '준비되면 위의 게임 시작을 눌러 주세요.') : '방장이 게임을 시작하길 기다리는 중…';
+  else if (!hs && h && h.stage !== 'showdown') w = '다음 핸드부터 참가해요.';
+  else if (h && !la && h.stage !== 'showdown' && hs && !hs.folded) { const ap = view.players.find(p => p.seat === h.toAct); w = ap ? `${ap.nick} 님 차례` : ''; }
+  const wait = $('wait');
+  wait.classList.toggle('hidden', !w);
+  if (w === 'rebuy') { wait.replaceChildren(Object.assign(document.createElement('span'), { textContent: '칩이 모두 떨어졌어요.' }), Object.assign(document.createElement('button'), { className: 'gold', textContent: `칩 다시 받기 (${view.settings.startChips})`, onclick: () => conn.send({ t: 'rebuy' }) })); }
+  else wait.textContent = w;
+  // log
+  $('log').replaceChildren(...view.log.slice(-8).map(t => Object.assign(document.createElement('div'), { textContent: t })));
+  // showdown banner
+  const b = $('banner');
+  if (h && h.results && h.results.pots.length) {
+    b.replaceChildren();
+    const main = h.results.pots[0];
+    const names = s => view.players.find(p => p.seat === s)?.nick || '?';
+    const h2 = document.createElement('h2'); h2.textContent = `${main.winners.map(names).join(', ')} 승리!`;
+    b.append(h2);
+    for (const pt of h.results.pots) {
+      const d = document.createElement('div');
+      d.textContent = `${pt.winners.map(names).join(', ')} +${pt.amount.toLocaleString()}${pt.hand ? ' · ' + pt.hand : ''}`; b.append(d);
+    }
+    b.classList.remove('hidden');
+  } else b.classList.add('hidden');
+}
+
+function updRaiseLabel() {
+  const la = view?.legal; if (!la) return;
+  const v = +$('rNum').value;
+  $('bRaise').textContent = v >= la.maxRaiseTo ? `올인 ${v.toLocaleString()}` : `${la.currentBet ? '레이즈' : '벳'} ${v.toLocaleString()}`;
+}
+$('rSlider').oninput = () => { $('rNum').value = $('rSlider').value; updRaiseLabel(); };
+$('rNum').oninput = () => { $('rSlider').value = $('rNum').value; updRaiseLabel(); };
+document.querySelectorAll('[data-r]').forEach(bt => bt.onclick = () => {
+  const la = view?.legal; if (!la) return;
+  const h = view.hand, mine = view.players.find(p => p.id === pid), hs = h.seats[mine.seat];
+  const potAfterCall = h.pot + la.toCall;
+  const map = { min: la.minRaiseTo, max: la.maxRaiseTo, half: la.currentBet + Math.floor(potAfterCall / 2), pot: la.currentBet + potAfterCall };
+  const v = Math.max(la.minRaiseTo, Math.min(la.maxRaiseTo, map[bt.dataset.r]));
+  $('rNum').value = $('rSlider').value = v; updRaiseLabel();
+});
+const act = (type, amount) => { if (view?.legal) conn.send({ t: 'act', type, amount }); };
+$('bFold').onclick = () => act('fold');
+$('bCall').onclick = () => act(view.legal.canCheck ? 'check' : 'call');
+$('bRaise').onclick = () => act('raise', +$('rNum').value);
+
+setInterval(() => {
+  if (!view?.hand || view.hand.toAct < 0) return;
+  const left = turnLeft - (performance.now() - stateAt);
+  $('timerBar').style.width = Math.max(0, Math.min(100, left / (view.settings.turnSeconds * 10))) + '%';
+}, 200);
+
+// keyboard
+const keys = new Set();
+const typing = () => /INPUT|TEXTAREA/.test(document.activeElement?.tagName) && document.activeElement.type !== 'range';
+addEventListener('keydown', e => {
+  if ($('game').classList.contains('hidden') || typing() || !$('avModal').classList.contains('hidden')) return;
+  const k = e.key.toLowerCase();
+  if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'a', 'd', 'w', 's'].includes(k)) { keys.add(k); e.preventDefault(); }
+  if (k === 'f' && view?.legal) act('fold');
+  if (k === 'c' && view?.legal) $('bCall').click();
+  if (k === 'r' && view?.legal?.canRaise) $('bRaise').click();
+  if (k === 'b') toggleBoard();
+});
+addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+(function keyLoop() {
+  requestAnimationFrame(keyLoop);
+  if (!scene || !keys.size) return;
+  let dx = 0, dy = 0;
+  if (keys.has('arrowleft') || keys.has('a')) dx -= .03;
+  if (keys.has('arrowright') || keys.has('d')) dx += .03;
+  if (keys.has('arrowup') || keys.has('w')) dy -= .02;
+  if (keys.has('arrowdown') || keys.has('s')) dy += .02;
+  scene.turn(dx, dy);
+})();
+
+// top buttons
+$('copyLink').onclick = async () => {
+  const url = location.protocol.startsWith('http') ? location.origin + location.pathname + location.search + '#' + roomCode : '';
+  const text = url || roomCode;
+  try { await navigator.clipboard.writeText(text); toast(url ? '방 링크를 복사했어요' : `방 코드 ${roomCode} 를 복사했어요`); }
+  catch { toast(url ? url : '방 코드: ' + roomCode); }
+};
+$('hostStart').onclick = () => conn.send({ t: running ? 'pause' : 'start' });
+$('hostSet').onclick = () => {
+  const s = view.settings; $('sBB').value = s.bb; $('sChips').value = s.startChips; $('sSec').value = s.turnSeconds;
+  $('setModal').classList.remove('hidden');
+};
+$('setCancel').onclick = () => $('setModal').classList.add('hidden');
+$('setSave').onclick = () => { conn.send({ t: 'settings', bb: +$('sBB').value, startChips: +$('sChips').value, turnSeconds: +$('sSec').value }); $('setModal').classList.add('hidden'); };
+$('leave').onclick = () => {
+  if (host && !$('leave').dataset.sure) { $('leave').dataset.sure = 1; $('leave').textContent = '방이 닫혀요. 정말 나가기'; setTimeout(() => { delete $('leave').dataset.sure; $('leave').textContent = '나가기'; }, 3000); return; }
+  try { conn?.close(); hostTransport?.close(); } catch { }
+  location.href = location.pathname + location.search;
+};
+$('avBtn').onclick = () => openAv();
+
+// ---------- board ----------
+function toggleBoard(open) {
+  const p = $('boardPanel'); const o = open ?? !p.classList.contains('open');
+  p.classList.toggle('open', o); $('game').classList.toggle('bopen', o);
+  if (o) { seenPosts = posts.length; $('unread').classList.add('hidden'); setTimeout(() => $('btext').focus(), 250); }
+}
+$('boardBtn').onclick = () => toggleBoard();
+$('boardClose').onclick = () => toggleBoard(false);
+const iconCache = new Map();
+const icon = a => { const k = JSON.stringify(a); if (!iconCache.has(k)) iconCache.set(k, faceIcon(a || {}, 72)); return iconCache.get(k); };
+function renderBoard() {
+  const box = $('posts');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  if (!posts.length) { box.replaceChildren(Object.assign(document.createElement('p'), { className: 'empty', textContent: '아직 글이 없어요. 첫 글을 남겨 보세요!' })); }
+  else box.replaceChildren(...posts.map(p => {
+    const d = document.createElement('div'); d.className = 'post';
+    const img = document.createElement('img'); img.src = icon(p.avatar); img.alt = '';
+    const body = document.createElement('div');
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const b = document.createElement('b'); b.textContent = p.nick;
+    const tm = document.createElement('span'); const dt = new Date(p.ts); tm.textContent = dt.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+    meta.append(b, tm);
+    if (p.pid === pid || hostPid === pid) { const x = document.createElement('button'); x.className = 'del'; x.textContent = '삭제'; x.onclick = () => conn.send({ t: 'delpost', id: p.id }); meta.append(x); }
+    const tx = document.createElement('div'); tx.className = 'txt'; tx.textContent = p.text;
+    body.append(meta, tx); d.append(img, body); return d;
+  }));
+  if (atBottom || posts[posts.length - 1]?.pid === pid) box.scrollTop = box.scrollHeight;
+  if ($('boardPanel').classList.contains('open')) seenPosts = posts.length;
+  else {
+    const n = posts.length - seenPosts;
+    $('unread').classList.toggle('hidden', n <= 0); $('unread').textContent = n;
+    if (n > 0 && posts.length) { const l = posts[posts.length - 1]; if (l.pid !== pid) toast(`게시판 · ${l.nick}: ${l.text.slice(0, 40)}`); }
+  }
+}
+$('bform').onsubmit = e => {
+  e.preventDefault();
+  const t = $('btext').value.trim(); if (!t) return;
+  conn.send({ t: 'post', text: t }); $('btext').value = '';
+};
+$('btext').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('bform').requestSubmit(); } });
+
+// ---------- avatar modal ----------
+let avTab = 'preset', draft = sanitize(me.avatar), avPrev = null;
+function openAv() {
+  draft = sanitize(me.avatar);
+  $('avModal').classList.remove('hidden');
+  if (!avPrev) avPrev = new Preview($('avPrev'));
+  avPrev.set(draft);
+  setTab(avTab);
+}
+$('avClose').onclick = () => $('avModal').classList.add('hidden');
+$('avModal').addEventListener('click', e => { if (e.target.id === 'avModal') $('avModal').classList.add('hidden'); });
+document.querySelectorAll('.tabs [data-tab]').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+function setTab(t) {
+  avTab = t;
+  document.querySelectorAll('.tabs [data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === t));
+  renderAvPane();
+}
+function setDraft(a) { draft = sanitize(a); avPrev.set(draft); }
+function tiles(list, empty) {
+  const g = document.createElement('div'); g.className = 'grid';
+  if (!list.length) { const p = document.createElement('p'); p.className = 'note'; p.textContent = empty; return p; }
+  list.forEach(a => {
+    const b = document.createElement('button'); b.className = 'tile';
+    b.setAttribute('aria-pressed', JSON.stringify(sanitize({ ...a, id: '', by: '', name: '' })) === JSON.stringify(sanitize({ ...draft, id: '', by: '', name: '' })));
+    const img = document.createElement('img'); img.src = icon(a); img.alt = '';
+    const n = document.createElement('span'); n.textContent = a.name || '이름 없음';
+    b.append(img, n);
+    if (a.by) { const s = document.createElement('small'); s.textContent = 'by ' + a.by; b.append(s); }
+    b.onclick = () => { setDraft(a); renderAvPane(); };
+    g.append(b);
+  });
+  return g;
+}
+function renderAvPane() {
+  const pane = $('avPane'); pane.replaceChildren();
+  $('avShare').disabled = !conn;
+  if (avTab === 'preset') { pane.append(tiles(PRESETS, '')); const r = document.createElement('button'); r.className = 'ghost'; r.style.marginTop = '12px'; r.textContent = '무작위 외형'; r.onclick = () => { setDraft(randomAvatar()); }; pane.append(r); }
+  else if (avTab === 'mine') {
+    pane.append(tiles(myAvatars, '아직 저장한 외형이 없어요. "직접 만들기"에서 만들어 보세요.'));
+    const wrap = document.createElement('div'); wrap.className = 'ed'; wrap.style.marginTop = '16px';
+    const lb = document.createElement('label'); lb.textContent = '외형 코드로 가져오기'; lb.htmlFor = 'impTxt';
+    const ta = document.createElement('textarea'); ta.id = 'impTxt'; ta.rows = 2; ta.placeholder = '친구가 복사해 준 외형 코드를 붙여넣기';
+    const bt = document.createElement('button'); bt.className = 'ghost'; bt.textContent = '가져와서 내 외형에 추가';
+    const msg = document.createElement('div'); msg.className = 'note';
+    bt.onclick = () => {
+      try { const a = sanitize(JSON.parse(decodeURIComponent(escape(atob(ta.value.trim()))))); a.id = 'm-' + Date.now(); myAvatars.push(a); saveMine(); setDraft(a); renderAvPane(); }
+      catch { msg.textContent = '코드를 읽지 못했어요. 전체를 정확히 붙여넣었는지 확인해 주세요.'; }
+    };
+    if (myAvatars.length && myAvatars.some(a => a.id === draft.id)) {
+      const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '선택한 외형 삭제';
+      del.onclick = () => { myAvatars = myAvatars.filter(a => a.id !== draft.id); saveMine(); renderAvPane(); };
+      wrap.append(del);
+    }
+    wrap.append(lb, ta, bt, msg); pane.append(wrap);
+  }
+  else if (avTab === 'shared') pane.append(tiles(lib, conn ? '이 방에 공유된 외형이 아직 없어요. 직접 만든 외형을 "방에 공유"로 올려 보세요.' : '방에 들어가면 다른 사람이 공유한 외형을 볼 수 있어요.'));
+  else pane.append(editor());
+}
+function saveMine() { store.set('khold-my-avatars', myAvatars.slice(-30)); }
+function editor() {
+  const ed = document.createElement('div'); ed.className = 'ed';
+  const field = (label, el) => { const w = document.createElement('div'); w.style.display = 'grid'; w.style.gap = '6px'; const l = document.createElement('label'); l.textContent = label; w.append(l, el); ed.append(w); };
+  const nm = document.createElement('input'); nm.maxLength = 16; nm.placeholder = '외형 이름'; nm.value = draft.name || ''; nm.oninput = () => { draft.name = nm.value; };
+  field('이름', nm);
+  const opt = (key, label) => {
+    const o = document.createElement('div'); o.className = 'opt';
+    OPTS[key].forEach(([v, t]) => { const b = document.createElement('button'); b.textContent = t; b.setAttribute('aria-pressed', draft[key] === v); b.onclick = () => { setDraft({ ...draft, [key]: v }); o.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); }; o.append(b); });
+    field(label, o);
+  };
+  const sw = (key, label, list) => {
+    const o = document.createElement('div'); o.className = 'sw';
+    list.forEach(c => { const b = document.createElement('button'); b.style.background = c; b.setAttribute('aria-label', label + ' ' + c); b.setAttribute('aria-pressed', draft[key] === c); b.onclick = () => { setDraft({ ...draft, [key]: c }); o.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); }; o.append(b); });
+    const cp = document.createElement('input'); cp.type = 'color'; cp.value = draft[key]; cp.style.width = '44px'; cp.style.padding = '2px'; cp.setAttribute('aria-label', label + ' 직접 고르기');
+    cp.oninput = () => setDraft({ ...draft, [key]: cp.value }); o.append(cp);
+    field(label, o);
+  };
+  sw('skin', '피부색', SKINS); opt('head', '얼굴형'); opt('hair', '머리'); sw('hairColor', '머리색', COLORS);
+  opt('eyes', '눈'); opt('mouth', '입'); opt('hat', '모자'); sw('hatColor', '모자색', COLORS); sw('top', '옷 색', COLORS); opt('acc', '액세서리');
+  const bl = document.createElement('div'); bl.className = 'opt';
+  [['볼터치 켜기', true], ['볼터치 끄기', false]].forEach(([t, v]) => { const b = document.createElement('button'); b.textContent = t; b.setAttribute('aria-pressed', draft.blush === v); b.onclick = () => { setDraft({ ...draft, blush: v }); bl.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); }; bl.append(b); });
+  field('볼터치', bl);
+  // photo face
+  const ph = document.createElement('div'); ph.className = 'row';
+  const fi = document.createElement('input'); fi.type = 'file'; fi.accept = 'image/*';
+  const clr = document.createElement('button'); clr.className = 'ghost'; clr.textContent = '사진 얼굴 지우기'; clr.style.flex = '0 0 auto';
+  clr.onclick = () => setDraft({ ...draft, faceImg: '' });
+  fi.onchange = () => {
+    const f = fi.files[0]; if (!f) return;
+    const im = new Image(); im.onload = () => {
+      const c = document.createElement('canvas'); c.width = 160; c.height = 180;
+      const s = Math.max(160 / im.width, 180 / im.height);
+      c.getContext('2d').drawImage(im, 80 - im.width * s / 2, 90 - im.height * s / 2, im.width * s, im.height * s);
+      setDraft({ ...draft, faceImg: c.toDataURL('image/jpeg', .8) }); URL.revokeObjectURL(im.src);
+    }; im.src = URL.createObjectURL(f);
+  };
+  ph.append(fi, clr); field('사진으로 얼굴 꾸미기 (선택)', ph);
+  const sv = document.createElement('button'); sv.className = 'green'; sv.textContent = '내 외형에 저장';
+  const msg = document.createElement('span'); msg.className = 'note';
+  sv.onclick = () => { const a = sanitize({ ...draft, id: 'm-' + Date.now(), name: draft.name || `내 외형 ${myAvatars.length + 1}` }); myAvatars.push(a); saveMine(); draft = a; msg.textContent = '저장했어요'; };
+  const row = document.createElement('div'); row.className = 'row'; row.append(sv, msg); ed.append(row);
+  return ed;
+}
+$('avUse').onclick = () => {
+  me.avatar = sanitize(draft); store.set('khold-avatar', me.avatar); lobPrev.set(me.avatar);
+  conn?.send({ t: 'avatar', avatar: me.avatar });
+  $('avModal').classList.add('hidden');
+};
+$('avShare').onclick = () => {
+  if (!conn) return;
+  const a = sanitize(draft); if (!a.name) a.name = (me.nick || '누군가') + '의 외형';
+  conn.send({ t: 'share', avatar: a }); setTab('shared');
+};
+$('avExport').onclick = async () => {
+  const code = btoa(unescape(encodeURIComponent(JSON.stringify({ ...sanitize(draft), id: '', by: '' }))));
+  try { await navigator.clipboard.writeText(code); toast('외형 코드를 복사했어요. 친구가 "내 외형 > 코드로 가져오기"에 붙여넣으면 돼요.'); }
+  catch { setTab('mine'); const t = $('impTxt'); if (t) { t.value = code; t.select(); } toast('복사가 막혀 있어요. 아래 칸의 코드를 직접 복사해 주세요.'); }
+};
+addEventListener('keydown', e => { if (e.key === 'Escape') { $('avModal').classList.add('hidden'); $('setModal').classList.add('hidden'); toggleBoard(false); } });

@@ -1,0 +1,16 @@
+import { chromium } from 'playwright-core';
+const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] });
+const errs=[];
+const ctx = await b.newContext({ viewport: { width: 1100, height: 760 } });
+const h = await ctx.newPage(); h.on('pageerror', e => errs.push(e.message));
+await h.goto('http://localhost:8123/?net=local');
+await h.fill('#nick', '한스'); await h.click('#create'); await h.waitForSelector('#game:not(.hidden)');
+await h.click('#avBtn'); await h.click('[data-tab=preset]'); await h.click('.tile >> nth=1');
+await h.click('[data-tab=make]'); await h.waitForTimeout(600);
+await h.screenshot({ path: 'test/avmake.png' });
+await h.click('#avShare'); await h.waitForTimeout(500);
+await h.screenshot({ path: 'test/avshared.png' });
+const m = await b.newPage({viewport:{width:390,height:800}}); m.on('pageerror', e => errs.push('m '+e.message));
+await m.goto('http://localhost:8123/?net=local'); await m.fill('#nick','폰'); await m.fill('#jcode', await h.textContent('#roomCode')); await m.click('#join');
+await m.waitForTimeout(1500); await m.screenshot({ path: 'test/mobile.png' });
+console.log(errs.join('\n')||'no errors'); await b.close();
