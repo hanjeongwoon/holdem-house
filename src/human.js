@@ -60,13 +60,15 @@ function prep(scene) {
   const hb = hg.boundingBox, hc = hb.getCenter(V()); hc.y = hb.min.y + (hb.max.y - hb.min.y) * .58; hc.z -= .005;
   const rp = new Float32Array(n * 3); for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(body.matrixWorld); v.toArray(rp, i * 3); }
   geo.setAttribute('restP', new THREE.BufferAttribute(rp, 3));
-  const fz = y => { let m = -1; for (let i = 0; i < n; i++) { const x = rp[i * 3], yy = rp[i * 3 + 1]; if (Math.abs(x) < .03 && Math.abs(yy - y) < .015 && rp[i * 3 + 2] > m) m = rp[i * 3 + 2]; } return m; };
+  const fz = (y, wx = .03, wy = .015) => { let m = -1; for (let i = 0; i < n; i++) { const x = rp[i * 3], yy = rp[i * 3 + 1]; if (Math.abs(x) < wx && Math.abs(yy - y) < wy && rp[i * 3 + 2] > m) m = rp[i * 3 + 2]; } return m; };
   const headMesh = new THREE.Mesh(hg, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
   // eyes
   let eyeC = V(0, hc.y, hb.max.z - .02), eyeHalf = .032;
   if (eyes) { const eg = eyes.geometry; eg.computeBoundingBox(); const eb = eg.boundingBox.clone().applyMatrix4(eyes.matrixWorld).applyMatrix4(headInv); eyeC = eb.getCenter(V()); eyeHalf = (eb.max.x - eb.min.x) / 2 - .012; eyeC.z = eb.max.z; }
+  if (brows) { const bp = brows.geometry.attributes.position, br = new Float32Array(bp.count * 3); for (let i = 0; i < bp.count; i++) { v.fromBufferAttribute(bp, i).applyMatrix4(brows.matrixWorld); v.toArray(br, i * 3); } brows.geometry.setAttribute('restP', new THREE.BufferAttribute(br, 3)); }
   const base = { scene, body, eyes, brows, bones, rest, rootInv, weightOf, boneNames, headMesh, hc, hb, eyeC, eyeHalf, rcache: new Map(), fz };
   // limb lengths
+  { const e = eyeC.clone().add(rest.Head.p), fem = /Female/i.test(body.name), my = e.y - (fem ? .072 : .076); base.lm = { eye: V(eyeHalf, e.y, e.z), mouth: V(my, fz(my + .006, .012, .004), fem ? .021 : .023) }; }
   base.len = s => ({ a: rest['lowerarm_' + s].p.distanceTo(rest['upperarm_' + s].p), b: rest['hand_' + s].p.distanceTo(rest['lowerarm_' + s].p) });
   return base;
 }
@@ -175,6 +177,43 @@ function addCloth(B, body, z, off, mat) {
   body.parent.add(m); return m;
 }
 
+// ---------- facial expressions (vertex displacement around rest-pose landmarks) ----------
+const FACE_GLSL = `
+uniform vec4 uE1; uniform vec4 uE2; uniform vec4 uEye; uniform vec4 uMou;
+vec3 faceDisp(vec3 p) {
+  vec3 d = vec3(0.);
+  float sd = p.x >= 0. ? 1. : -1., ax = abs(p.x);
+  vec3 c = vec3(sd * uMou.z, uMou.x, uMou.y - .01);
+  float gc = exp(-dot(p - c, p - c) / (.017 * .017)), sm = sd > 0. ? uE1.x : uE1.y;
+  d += gc * (vec3(sd * .004, .012, -.003) * sm + vec3(0., -.011, 0.) * uE1.w);
+  vec3 ch = vec3(sd * (uMou.z + .014), uMou.x + .03, uMou.y - .012);
+  d.y += exp(-dot(p - ch, p - ch) / (.02 * .02)) * .005 * sm;
+  float jaw = smoothstep(uMou.x + .001, uMou.x - .008, p.y) * (1. - smoothstep(uMou.x - .07, uMou.x - .095, p.y));
+  jaw *= exp(-ax * ax / (.055 * .055)) * smoothstep(uMou.y - .09, uMou.y - .04, p.z);
+  d += vec3(0., -.024, -.005) * uE1.z * jaw;
+  d.y += exp(-pow(p.y - (uMou.x + .006), 2.) / (.006 * .006)) * exp(-ax * ax / (.025 * .025)) * smoothstep(uMou.y - .03, uMou.y, p.z) * .003 * uE1.z;
+  float ex2 = exp(-pow(p.x - sd * uEye.x, 2.) / (.017 * .017)), lidZ = smoothstep(uEye.z - .022, uEye.z - .008, p.z);
+  float up = smoothstep(uEye.y - .002, uEye.y + .006, p.y) * (1. - smoothstep(uEye.y + .014, uEye.y + .022, p.y));
+  float lo = smoothstep(uEye.y + .002, uEye.y - .006, p.y) * (1. - smoothstep(uEye.y - .014, uEye.y - .02, p.y));
+  float cl = sd > 0. ? uE2.z : uE2.w;
+  d.y += ex2 * lidZ * (-up * .011 + lo * .003) * cl;
+  float bz = smoothstep(uEye.z - .035, uEye.z - .015, p.z);
+  float br = smoothstep(uEye.y + .008, uEye.y + .018, p.y) * (1. - smoothstep(uEye.y + .04, uEye.y + .055, p.y)) * exp(-pow(ax - uEye.x, 2.) / (.03 * .03)) * bz;
+  float inner = clamp((uEye.x + .02 - ax) / .035, 0., 1.);
+  d.y += br * (.009 * uE2.x - .011 * uE2.y * inner);
+  d.x -= br * sd * .003 * max(uE2.y, 0.) * inner;
+  return d;
+}
+`;
+function faceUniforms(B) {
+  const m = B.lm;
+  return { uE1: { value: new THREE.Vector4() }, uE2: { value: new THREE.Vector4() }, uEye: { value: new THREE.Vector4(m.eye.x, m.eye.y, m.eye.z, 0) }, uMou: { value: new THREE.Vector4(m.mouth.x, m.mouth.y, m.mouth.z, 0) } };
+}
+function patchFace(sh, U, hasRest) {
+  Object.assign(sh.uniforms, U);
+  sh.vertexShader = (hasRest ? '' : 'attribute vec3 restP;\n') + FACE_GLSL + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed += faceDisp(restP);');
+}
+
 // ---------- head-fitted pieces ----------
 function surfGeo(B, pol0, pol1, az0, az1, off, nu = 40, nv = 18, polFn) {
   const g = new THREE.BufferGeometry(), pos = [], uv = [], ind = [];
@@ -263,7 +302,7 @@ function buildHat(B, a, add) {
   }
 }
 
-function buildFace(B, a, add, hairM) {
+function buildFace(B, a, add, hairM, FU) {
   const e = B.eyeC, ex = B.eyeHalf;
   if (a.eyewear === 'glasses' || a.eyewear === 'shades') {
     const frame = std(a.eyewear === 'shades' ? '#111' : '#2b2b2b', { metalness: .6, roughness: .3 });
@@ -278,12 +317,15 @@ function buildFace(B, a, add, hairM) {
     }
     const br = add(new THREE.TorusGeometry(ex - r, .0022, 6, 12, Math.PI), frame); br.position.set(e.x, e.y + .002, z);
   }
+  const hp = B.rest.Head.p, yL = B.lm.mouth.x - hp.y, mz = B.lm.mouth.y - hp.z;
+  const polOf = y => { const z = B.fz(y + hp.y, .02, .004) - hp.z; return Math.acos(THREE.MathUtils.clamp(V(0, y - B.hc.y, z - B.hc.z).normalize().y, -1, 1)); };
   if (a.facial !== 'none') {
-    const mY = e.y - .072; // roughly the upper lip
-    const polOf = y => Math.acos(THREE.MathUtils.clamp((y - B.hc.y) / .1, -1, 1));
-    if (a.facial === 'mustache' || a.facial === 'beard') add(surfGeo(B, polOf(mY + .012), polOf(mY - .006), -.42, .42, (p, az) => .006 * Math.cos(az * 2.5), 16, 4), hairM);
-    if (a.facial === 'beard') add(surfGeo(B, polOf(mY - .02), 2.75, -1.65, 1.65, (p, az, t) => .006 + .008 * t, 30, 10), hairM);
-    if (a.facial === 'goatee') { add(surfGeo(B, polOf(mY + .012), polOf(mY - .006), -.42, .42, (p, az) => .006 * Math.cos(az * 2.5), 16, 4), hairM); add(surfGeo(B, polOf(mY - .025), 2.75, -.38, .38, (p, az, t) => .006 + .006 * t, 12, 8), hairM); }
+    const fm = hairM.clone(); fm.onBeforeCompile = sh => patchFace(sh, FU, false); fm.customProgramCacheKey = () => 'facial';
+    const follow = g => { const p = g.attributes.position, r = new Float32Array(p.count * 3); for (let i = 0; i < p.count; i++) { r[i * 3] = p.getX(i) + hp.x; r[i * 3 + 1] = p.getY(i) + hp.y; r[i * 3 + 2] = p.getZ(i) + hp.z; } g.setAttribute('restP', new THREE.BufferAttribute(r, 3)); return add(g, fm); };
+    const must = () => follow(surfGeo(B, polOf(yL + .014), polOf(yL + .005), -.48, .48, (p, az) => .0025 + .002 * Math.cos(az * 2), 16, 4));
+    if (a.facial === 'mustache') must();
+    if (a.facial === 'goatee') { must(); follow(surfGeo(B, polOf(yL - .016), polOf(yL - .05), -.42, .42, (p, az, t) => .005 + .005 * t, 12, 8)); }
+    if (a.facial === 'beard') { must(); follow(surfGeo(B, polOf(yL - .016), 2.75, -1.65, 1.65, (p, az, t) => .006 + .008 * t, 30, 10)); }
   }
 }
 
@@ -296,7 +338,7 @@ function buildAcc(B, a, attach) {
   } else if (a.acc === 'tie') {
     const m = std('#8e1b1b', { roughness: .55 }), y0 = nk.y - .05;
     attach('spine_03', new THREE.Mesh(new THREE.BoxGeometry(.028, .024, .014), m), V(0, y0, fz(y0) + .004));
-    for (let i = 0; i < 6; i++) { const y = y0 - .025 - i * .045, w = .03 + Math.min(i, 4) * .004; attach('spine_03', new THREE.Mesh(new THREE.BoxGeometry(w, .048, .005), m), V(0, y, fz(y) + .002)); }
+    for (let i = 0; i < 6; i++) { const y = y0 - .025 - i * .045, w = .03 + Math.min(i, 4) * .004; attach('spine_03', new THREE.Mesh(new THREE.BoxGeometry(w, .062, .005), m), V(0, y, fz(y) + .002)); }
   } else if (a.acc === 'scarf') {
     const m = std('#c0392b', { roughness: 1, map: knit() });
     const s = new THREE.Mesh(new THREE.TorusGeometry(.068, .026, 10, 24), m); s.rotation.x = Math.PI / 2 - .3; s.scale.set(1.05, 1.1, 1); attach('neck_01', s, V(0, nk.y - .015, nk.z + .03));
@@ -351,6 +393,11 @@ export function buildHuman(a, g, opts = {}) {
     sh.fragmentShader = 'varying vec3 vRest;\n' + sh.fragmentShader.replace('void main() {', `void main() {\n{ vec3 p = vRest; if (${hide}) discard; }`);
   })(sm.onBeforeCompile);
   sm.customProgramCacheKey = () => 'skin' + hide;
+  const FU = faceUniforms(B);
+  if (!opts.self) {
+    sm.onBeforeCompile = (prev => sh => { prev(sh); patchFace(sh, FU, true); })(sm.onBeforeCompile);
+    if (brows) { brows.material.onBeforeCompile = sh => patchFace(sh, FU, false); brows.material.customProgramCacheKey = () => 'brows'; }
+  }
   // pieces fixed to bones (positions given in rest character space)
   model.updateMatrixWorld(true);
   const attach = (bn, obj, charPos) => { obj.position.copy(charPos); model.add(obj); obj.updateMatrixWorld(true); bones[bn].attach(obj); return obj; };
@@ -361,7 +408,7 @@ export function buildHuman(a, g, opts = {}) {
   const hsc = head.getWorldScale(V()); const hs = new THREE.Group(); hs.scale.set(1 / hsc.x, 1 / hsc.y, 1 / hsc.z); head.add(hs);
   const addHs = (geo, m) => { const o = new THREE.Mesh(geo, m); hs.add(o); return o; };
   void addH;
-  if (!opts.self) { buildHair(B, a, hairM, addHs); buildHat(B, a, addHs); buildFace(B, a, addHs, hairM); }
+  if (!opts.self) { buildHair(B, a, hairM, addHs); buildHat(B, a, addHs); buildFace(B, a, addHs, hairM, FU); }
   if (a.outfit === 'hoodie') {
     const nk = B.rest.neck_01.p, h = new THREE.Mesh(new THREE.TorusGeometry(.085, .04, 12, 26), top); h.rotation.x = Math.PI / 2 + .35; h.scale.set(1.15, 1, 1);
     attach('spine_03', h, V(0, nk.y - .03, nk.z - .03));
@@ -377,13 +424,13 @@ export function buildHuman(a, g, opts = {}) {
     const sole = new THREE.Mesh(new THREE.BoxGeometry(.1, .018, .27), std('#2a2a2a', { roughness: .9 })); attach('foot_' + sd, sole, V(f.x, .01, f.z + .07));
   }
   buildAcc(B, a, attach);
-  return makeRig(B, model, bones);
+  return makeRig(B, model, bones, FU);
 }
 
 // ---------- pose rig ----------
 // Every bone gets a rotation G expressed in character space relative to its rest orientation.
 // Bones set "relative" (D) inherit their parent's G; arms are solved with two-bone IK.
-function makeRig(B, model, bones) {
+function makeRig(B, model, bones, FU) {
   const R = B.rest;
   const setRel = (name, D) => { const r = R[name]; bones[name].quaternion.copy(r.pq).invert().multiply(D).multiply(r.q); };
   const setAbs = (name, Gp, G) => { const r = R[name]; bones[name].quaternion.copy(r.pq).invert().multiply(Gp.clone().invert()).multiply(G).multiply(r.q); };
@@ -393,12 +440,19 @@ function makeRig(B, model, bones) {
   const len = { l: B.len('l'), r: B.len('r') };
   const pelvisRest = R.pelvis.p.clone();
   // smoothed state
+  const F = { sl: 0, sr: 0, open: 0, frown: 0, bu: 0, ang: 0, cl: 0, cr: 0 };
+  let blinkT = 2 + Math.random() * 3, tt = 0;
   const S = { sit: 1, lean: 0, rise: 0, back: 0, yaw: 0, pitch: 0, roll: 0, sway: 0, arms: {} };
   for (const s of ['l', 'r']) S.arms[s] = { t: null, pole: V(), f: V(), pn: V(), hw: 0, curl: .35, th: 0, pr: 0 };
   const lerp = (a, b, k) => a + (b - a) * k;
 
   function apply(T, dt) {
     const k = Math.min(1, dt * (T.speed || 9));
+    // face: smooth toward the target expression, plus natural blinking
+    const TF = T.face || {}, fk2 = Math.min(1, dt * 10);
+    for (const key in F) F[key] = lerp(F[key], TF[key] || 0, fk2);
+    tt += dt; let blink = 0; if (tt > blinkT) { const b = (tt - blinkT) / .16; blink = b < 1 ? Math.sin(b * Math.PI) : 0; if (b >= 1) { tt = 0; blinkT = 2.5 + Math.random() * 3.5; } }
+    FU.uE1.value.set(F.sl, F.sr, F.open, F.frown); FU.uE2.value.set(F.bu, F.ang, Math.max(F.cl, blink), Math.max(F.cr, blink));
     for (const key of ['sit', 'lean', 'rise', 'back', 'yaw', 'pitch', 'roll', 'sway']) S[key] = lerp(S[key], T[key] || 0, key === 'sit' ? Math.min(1, dt * (T.sitSpeed || 4)) : k);
     // pelvis + legs
     const sit = S.sit;
@@ -423,10 +477,11 @@ function makeRig(B, model, bones) {
     setRel('neck_01', Dn); setRel('Head', Dh);
     const Gn = G3.clone().multiply(Dn), Gh = Gn.clone().multiply(Dh);
     const pn = fk(G3, 'neck_01', 'spine_03', p3), ph = fk(Gn, 'Head', 'neck_01', pn);
-    // arms
+    // arms: 1) smooth the targets
+    const SP = {}, HC = {};
     for (const s of ['l', 'r']) {
       const sg = s === 'l' ? 1 : -1, A = S.arms[s], TA = T[s] || {};
-      const pc = fk(G3, 'clavicle_' + s, 'spine_03', p3), ps = fk(G3, 'upperarm_' + s, 'clavicle_' + s, pc);
+      const pc = fk(G3, 'clavicle_' + s, 'spine_03', p3), ps = SP[s] = fk(G3, 'upperarm_' + s, 'clavicle_' + s, pc);
       // target in character space
       let tgt = TA.t ? V(TA.t[0] * sg, TA.t[1], TA.t[2]) : V(sg * .2, .5, .05);
       if (TA.sp === 'head') tgt = ph.clone().add(V(TA.t[0] * sg, TA.t[1], TA.t[2]).applyQuaternion(Gh));
@@ -437,6 +492,26 @@ function makeRig(B, model, bones) {
       A.curl = lerp(A.curl, TA.curl ?? .35, ak); A.th = lerp(A.th, TA.thumb ? 1 : 0, ak); A.pr = lerp(A.pr, TA.pr || 0, ak);
       A.hw = lerp(A.hw, TA.f ? 1 : 0, ak);
       if (TA.f) { A.f.lerp(V(TA.f[0] * sg, TA.f[1], TA.f[2]), ak).normalize(); A.pn.lerp(V(TA.pn[0] * sg, TA.pn[1], TA.pn[2]), ak).normalize(); }
+      // palm centre: a little past the wrist along the fingers (or along the reach when the hand follows the forearm)
+      const fd = A.hw > .5 && A.f.lengthSq() > .5 ? A.f.clone() : A.t.clone().sub(ps).normalize();
+      HC[s] = A.t.clone().addScaledVector(fd, .055);
+    }
+    // 2) keep the hands out of the head and out of each other
+    const Wh = Gh.clone().multiply(R.Head.q), hcen = ph.clone().add(B.hc.clone().applyQuaternion(Wh));
+    const hrad = B.hb.getSize(V()).multiplyScalar(.5).add(V(.04, .035, .04)), Whi = Wh.clone().invert();
+    for (const s of ['l', 'r']) {
+      const q = HC[s].clone().sub(hcen).applyQuaternion(Whi), e = V(q.x / hrad.x, q.y / hrad.y, q.z / hrad.z), L = e.length();
+      if (L < 1) {
+        if (L < 1e-4) e.set(0, 0, 1); e.normalize();
+        const out = V(e.x * hrad.x, e.y * hrad.y, e.z * hrad.z).applyQuaternion(Wh).add(hcen), dlt = out.sub(HC[s]);
+        HC[s].add(dlt); S.arms[s].t.add(dlt);
+      }
+    }
+    { const sep = HC.l.clone().sub(HC.r), L = sep.length(), MIN = .06;
+      if (L < MIN) { if (L < 1e-4) sep.set(1, 0, 0); sep.normalize().multiplyScalar((MIN - L) / 2); S.arms.l.t.add(sep); S.arms.r.t.sub(sep); } }
+    // 3) solve each arm
+    for (const s of ['l', 'r']) {
+      const sg = s === 'l' ? 1 : -1, A = S.arms[s], TA = T[s] || {}, ps = SP[s];
       // two-bone IK
       const { a, b } = len[s], d = A.t.clone().sub(ps), dist = THREE.MathUtils.clamp(d.length(), .05, (a + b) * .999), u = d.normalize();
       const ca = THREE.MathUtils.clamp((a * a + dist * dist - b * b) / (2 * a * dist), -1, 1), sa = Math.sqrt(1 - ca * ca);
@@ -475,3 +550,4 @@ function makeRig(B, model, bones) {
   }
   return { apply, model, bones, head: bones.Head, state: S };
 }
+export const _bases = BASES;
