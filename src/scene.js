@@ -165,7 +165,7 @@ export class PokerScene {
       const back = new THREE.Mesh(new THREE.BoxGeometry(.52, .62, .09), m); back.position.set(0, .86, -.26); c.add(back);
       for (const [x, z] of [[-.22, -.2], [.22, -.2], [-.22, .2], [.22, .2]]) { const l = new THREE.Mesh(new THREE.CylinderGeometry(.025, .025, .46), wood); l.position.set(x, .23, z); c.add(l); }
       c.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-      s.add(c); this.chairs.push(c);
+      c.rotation.order = 'YXZ'; s.add(c); this.chairs.push(c);
     }
   }
 
@@ -181,7 +181,7 @@ export class PokerScene {
 
   placeChairs() {
     for (let i = 0; i < MAX; i++) {
-      const c = this.chairs[i]; c.position.copy(this.polar(i, SEAT_R + .05)); this.faceCenter(c, i);
+      const c = this.chairs[i]; c.position.copy(this.polar(i, SEAT_R + .05)); c.userData.base = c.position.clone(); this.faceCenter(c, i);
       c.visible = i !== this.mySeat;
     }
   }
@@ -206,9 +206,15 @@ export class PokerScene {
       if (key !== so.key) {
         if (so.avatar) so.g.remove(so.avatar);
         so.avatar = null; so.key = key;
-        if (key) { so.avatar = buildAvatar(p.avatar); so.avatar.position.copy(this.polar(seat, SEAT_R)); this.faceCenter(so.avatar, seat); so.avatar.userData.pid = p.id; so.g.add(so.avatar); }
+        if (key) { so.avatar = buildAvatar(p.avatar); so.avatar.position.copy(this.polar(seat, SEAT_R)); so.base = so.avatar.position.clone(); this.faceCenter(so.avatar, seat); so.avatar.userData.pid = p.id; so.g.add(so.avatar); }
       }
       if (so.avatar) so.avatar.userData.pid = p.id;
+      // animation targets: all-in -> stand up; hand result -> emotion
+      const hsA = h && h.seats[seat];
+      so.standT = hsA && hsA.allIn ? 1 : 0;
+      const em = h?.results?.emotes?.[seat];
+      const emKey = em ? h.num + em.type : '';
+      if (emKey !== so.emKey) { so.emKey = emKey; so.emote = em ? { ...em, t0: this.clock.elapsedTime } : null; }
       // name tag
       const hs = h && h.seats[seat];
       const acting = h && h.toAct === seat;
@@ -266,14 +272,15 @@ export class PokerScene {
     }
     // community cards
     const board = h ? h.board : [];
-    const bk = board.join(',');
+    const bk = board.join(',') + '|' + (this.hi || []).join(',');
     if (bk !== this.boardKey) {
-      const prev = this.boardKey ? this.boardKey.split(',').length : 0;
+      const prev = this.boardKey ? this.boardKey.split('|')[0].split(',').filter(Boolean).length : 0;
       this.boardKey = bk; this.board.clear();
       board.forEach((c, i) => {
-        const m = makeCard(c, .2, .28);
-        const p = this.polar(this.mySeat < 0 ? 0 : this.mySeat, .05, TABLE_Y + .004, (2 - i) * .22);
-        m.position.copy(p); this.faceCenter(m, this.mySeat < 0 ? 0 : this.mySeat); m.rotateY(Math.PI); m.rotateX(-Math.PI / 2);
+        const m = makeCard(c, .25, .35);
+        const p = this.polar(this.mySeat < 0 ? 0 : this.mySeat, -.02, TABLE_Y + .085, (2 - i) * .275);
+        m.position.copy(p); this.faceCenter(m, this.mySeat < 0 ? 0 : this.mySeat); m.rotateY(Math.PI); m.rotateX(-Math.PI / 2 + .55);
+        if (this.hi && this.hi.includes(c)) { const glow = new THREE.Mesh(new THREE.PlaneGeometry(.29, .39), new THREE.MeshBasicMaterial({ color: 0xffd166 })); glow.position.z = -.003; m.add(glow); }
         m.userData.t = 0; if (i >= prev) m.scale.setScalar(.01);
         this.board.add(m);
       });
@@ -284,9 +291,9 @@ export class PokerScene {
     if (pk !== this.potKey) {
       this.potKey = pk; this.potG.clear();
       if (pk && potTotal > 0) {
-        const st = chipStack(potTotal); st.position.copy(this.polar(this.mySeat < 0 ? 0 : this.mySeat, -.36, TABLE_Y)); this.potG.add(st);
+        const st = chipStack(potTotal); st.position.copy(this.polar(this.mySeat < 0 ? 0 : this.mySeat, -.5, TABLE_Y)); this.potG.add(st);
         const lb = textSprite([{ t: '팟 ' + potTotal.toLocaleString(), s: 60, b: true, c: '#ffe9a8' }], { h: 100, scale: .42, bg: 'rgba(0,0,0,.6)' });
-        lb.position.copy(this.polar(this.mySeat < 0 ? 0 : this.mySeat, -.36, TABLE_Y + .22)); this.potG.add(lb);
+        lb.position.copy(this.polar(this.mySeat < 0 ? 0 : this.mySeat, -.5, TABLE_Y + .22)); this.potG.add(lb);
       }
     }
     // dealer button + turn ring
@@ -333,12 +340,28 @@ export class PokerScene {
     this.cam.updateProjectionMatrix();
   }
 
+  setHi(cards) { this.hi = cards || []; }
+  setZoom(v) { this.zoomT = v ? 1 : 0; }
+
   frame() {
     const dt = Math.min(.05, this.clock.getDelta()), t = this.clock.elapsedTime;
-    // camera
+    const k = (rate) => Math.min(1, dt * rate);
+    const lerp = (a, b, f) => a + (b - a) * f;
+    // ---- my own body (camera) ----
+    const mine = this.seatObjs[this.mySeat];
+    this.myStand = lerp(this.myStand || 0, mine?.standT || 0, k(mine?.standT ? 7 : 3));
+    this.zoom = lerp(this.zoom || 0, this.zoomT || 0, k(6));
     if (this.mySeat >= 0) {
-      this.cam.position.set(0, EYE_Y, SEAT_R + .02);
-      this.cam.rotation.set(-.26 - this.pitch, -this.yaw, 0);
+      let y = EYE_Y + this.myStand * .36, z = SEAT_R + .02 + this.myStand * .2, pitch = -.26 - this.pitch, yaw = -this.yaw;
+      const e = mine?.emote;
+      if (e) {
+        const tau = t - e.t0, env = Math.min(1, tau * 3);
+        if (e.type === 'win') y += Math.abs(Math.sin(tau * (6 + 5 * e.i))) * .05 * e.i * env;
+        else pitch -= (.08 + .2 * e.i) * env;
+      }
+      const zf = this.zoom;
+      this.cam.position.set(0, lerp(y, 1.3, zf), lerp(z, .95, zf));
+      this.cam.rotation.set(lerp(pitch, -.62, zf), lerp(yaw, 0, zf), 0);
     } else {
       this.cam.position.set(0, 2.7, 3.6);
       this.cam.rotation.set(-.55 - this.pitch, -this.yaw, 0);
@@ -347,14 +370,58 @@ export class PokerScene {
     const grow = o => { if (o.userData.t !== undefined && o.userData.t < 1) { o.userData.t = Math.min(1, o.userData.t + dt * 4); o.scale.setScalar((o.userData.s || 1) * (.01 + .99 * (1 - (1 - o.userData.t) ** 3))); } };
     for (const so of this.seatObjs) { so.cards?.children.forEach(grow); }
     this.board.children.forEach(grow);
-    // other heads follow looks, plus idle sway
+    // ---- other players: look, stand (all-in), emotions ----
     this.seatObjs.forEach((so, i) => {
-      const a = so.avatar; if (!a) return;
-      const head = a.userData.head, l = this.looks[a.userData.pid];
-      const ty = l ? -l[0] : Math.sin(t * .4 + i) * .25, tp = l ? -l[1] : 0;
-      head.rotation.y += (ty - head.rotation.y) * Math.min(1, dt * 8);
-      head.rotation.x += ((-.3 * 0 - tp * .9) - head.rotation.x) * Math.min(1, dt * 8);
-      a.position.y = Math.sin(t * 1.4 + i * 1.7) * .006;
+      const chair = this.chairs[i];
+      const a = so.avatar;
+      if (!a) { if (chair.userData.base) { chair.position.copy(chair.userData.base); chair.rotation.x = 0; } return; }
+      const R = a.userData.rig, head = a.userData.head, l = this.looks[a.userData.pid];
+      const e = so.emote, tau = e ? t - e.t0 : 0, env = e ? Math.min(1, tau * 3) : 0, I = e ? e.i : 0;
+      const win = e && e.type === 'win', lose = e && e.type === 'lose';
+      // standing: all-in, or a big celebration
+      const standT = Math.max(so.standT || 0, win && I > .6 ? 1 : 0);
+      so.st = lerp(so.st || 0, standT, k(standT > (so.st || 0) ? 7 : 2.5));
+      const st = so.st;
+      // the kick: chair shoots back and tips mid-motion
+      const back = new THREE.Vector3().copy(so.base).setY(0).normalize();
+      if (chair.userData.base) { chair.position.copy(chair.userData.base).addScaledVector(back, st * .42); chair.rotation.x = -Math.sin(Math.min(1, st) * Math.PI) * .35 - st * .05; }
+      a.position.copy(so.base).addScaledVector(back, st * .16);
+      let upY = .52 + st * .36, upX = st * .12;
+      let armX = -st * .35, armZ = 0, headX = 0, headY = 0, headZ = 0;
+      let mood = 'base';
+      if (win) {
+        mood = 'happy';
+        const f = 6 + 6 * I;
+        armX = -(1.0 + 1.6 * I) * env + Math.sin(tau * f) * .3 * I * env;
+        armZ = (.15 + .35 * I) * env;
+        upY += Math.abs(Math.sin(tau * f * .7)) * .07 * I * env;
+        upX -= .12 * I * env;
+        headX = -.3 * I * env; headZ = Math.sin(tau * 5) * .15 * I * env;
+      } else if (lose) {
+        mood = 'sad';
+        upX += (.12 + .35 * I) * env;
+        headX = (.25 + .35 * I) * env;
+        if (I > .5) headY = Math.sin(tau * 3.2) * .35 * (I - .3) * env;
+        if (I > .65) { armX = -2.3 * env; armZ = -.55 * env; }          // hands on head
+        else if (I > .35) { armX = .15 * env; }                         // arms hang
+        else { upY -= Math.max(0, Math.sin(tau * 1.5)) * .02; }        // a sigh
+      }
+      R.setMood(mood);
+      R.up.position.y = lerp(R.up.position.y, upY + Math.sin(t * 1.4 + i * 1.7) * .006, k(12));
+      R.up.rotation.x = lerp(R.up.rotation.x, upX, k(8));
+      R.hips.forEach(h => { h.rotation.x = -Math.PI / 2 * (1 - st); });
+      R.knees.forEach(n => { n.rotation.x = Math.PI / 2 * (1 - st); });
+      R.arms.forEach((ar, j) => {
+        const sx = j ? 1 : -1;
+        let ax = armX, az = armZ * sx;
+        if (lose && I > .35 && I <= .65 && j === 1) { ax = -1.7 * env; az = -.6; }   // one hand to the face
+        ar.rotation.x = lerp(ar.rotation.x, ax, k(10));
+        ar.rotation.z = lerp(ar.rotation.z, az, k(10));
+      });
+      const ty = (l ? -l[0] : Math.sin(t * .4 + i) * .25) * (e ? 1 - env * .7 : 1) + headY, tp = l ? -l[1] : 0;
+      head.rotation.y = lerp(head.rotation.y, ty, k(8));
+      head.rotation.x = lerp(head.rotation.x, -tp * .9 + headX, k(8));
+      head.rotation.z = lerp(head.rotation.z, headZ, k(8));
     });
     this.turnRing.scale.setScalar(1 + Math.sin(t * 5) * .05);
     this.r.render(this.scene, this.cam);

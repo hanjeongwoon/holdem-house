@@ -59,7 +59,13 @@ label{font-size:14px;color:var(--dim)}
 .chip button{min-height:32px;padding:0 10px;border-radius:999px;font-size:13px}
 .sp{flex:1}
 #stage{font-weight:700}
-#boardStrip{display:flex;gap:4px}
+.boardRow{flex:1 0 100%;display:flex;justify-content:center;align-items:center;gap:10px;flex-wrap:wrap}
+#boardBar{display:flex;gap:6px;background:rgba(10,40,26,.82);border:1px solid rgba(255,209,102,.25);border-radius:16px;padding:8px}
+#boardBar .bc{width:50px;height:70px;font-size:20px}
+#boardBar .bc.empty{background:rgba(255,255,255,.06);border:2px dashed rgba(255,255,255,.18);box-shadow:none}
+.bc.hi{outline:3px solid var(--gold);outline-offset:1px;transform:translateY(-4px)}
+#zoomBtn{background:var(--panel);border:1px solid var(--line);border-radius:999px;font-size:14px}
+#zoomBtn[aria-pressed=true]{background:var(--gold);color:#1d1408}
 .mc{width:30px;height:42px;border-radius:5px;background:#fbfaf6;color:#16161a;font-weight:700;font-size:13px;display:grid;place-items:center;line-height:1}
 .mc.r{color:#c8102e}
 .bottom{position:absolute;left:0;right:0;bottom:0;padding:10px 12px calc(12px + env(safe-area-inset-bottom));display:flex;gap:12px;align-items:end;justify-content:center;pointer-events:none;flex-wrap:wrap}
@@ -85,14 +91,14 @@ label{font-size:14px;color:var(--dim)}
 .wait{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 #log{position:absolute;left:12px;bottom:calc(120px + env(safe-area-inset-bottom));width:240px;font-size:13px;color:var(--dim);pointer-events:none;text-shadow:0 1px 3px #000}
 #log div{padding:1px 0}
-#banner{position:absolute;left:50%;top:22%;transform:translateX(-50%);background:rgba(16,13,11,.9);border:2px solid var(--gold);border-radius:20px;padding:14px 24px;text-align:center;max-width:min(90vw,520px);pointer-events:none}
-#banner h2{color:var(--gold);font-size:30px}
-#toasts{position:absolute;top:70px;left:50%;transform:translateX(-50%);display:grid;gap:6px;pointer-events:none;width:min(92vw,420px)}
+#banner{position:absolute;left:50%;top:calc(68px + env(safe-area-inset-top));transform:translateX(-50%);background:rgba(16,13,11,.9);border:2px solid var(--gold);border-radius:18px;padding:8px 20px;text-align:center;max-width:min(90vw,520px);pointer-events:none}
+#banner h2{color:var(--gold);font-size:24px}
+#toasts{position:absolute;top:150px;left:50%;transform:translateX(-50%);display:grid;gap:6px;pointer-events:none;width:min(92vw,420px)}
 #toasts div{background:rgba(0,0,0,.75);border-radius:12px;padding:8px 14px;font-size:14px;text-align:center;animation:fade 4s forwards}
 @keyframes fade{0%{opacity:0;transform:translateY(-6px)}8%{opacity:1;transform:none}85%{opacity:1}100%{opacity:0}}
 @media(prefers-reduced-motion:reduce){#toasts div{animation:none}}
 .hint{position:absolute;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));font-size:12px;color:var(--dim);pointer-events:none}
-@media(max-width:700px){#log{display:none}.hint{display:none}.bc{width:44px;height:64px;font-size:18px}#boardStrip{display:none}}
+@media(max-width:700px){#log{display:none}.hint{display:none}.bc{width:44px;height:64px;font-size:18px}#boardBar .bc{width:40px;height:56px;font-size:16px}#zoomBtn small{display:none}}
 
 /* board drawer */
 #boardPanel{position:absolute;top:0;right:0;bottom:0;width:min(380px,100%);background:#17120f;border-left:1px solid var(--line);display:flex;flex-direction:column;transform:translateX(100%);transition:transform .25s;z-index:5}
@@ -182,7 +188,7 @@ label{font-size:14px;color:var(--dim)}
   <canvas id="view" aria-label="포커 테이블 1인칭 화면. 드래그하거나 방향키로 고개를 돌릴 수 있어요"></canvas>
   <div class="top">
     <div class="chip">방 <b id="roomCode">-----</b><button class="ghost" id="copyLink">링크 복사</button></div>
-    <div class="chip"><span id="stage">대기 중</span><span id="potTxt"></span><div id="boardStrip"></div></div>
+    <div class="chip"><span id="stage">대기 중</span><span id="potTxt"></span></div>
     <div class="sp"></div>
     <button class="chip gold hidden" id="hostStart">게임 시작</button>
     <button class="chip hidden" id="hostSet">설정</button>
@@ -194,6 +200,10 @@ label{font-size:14px;color:var(--dim)}
   <div id="banner" class="hidden"></div>
   <div id="log"></div>
   <div class="bottom">
+    <div class="boardRow">
+      <div id="boardBar" aria-label="공용 카드"></div>
+      <button class="ghost" id="zoomBtn" aria-pressed="false">카드 크게 보기 <small>Space</small></button>
+    </div>
     <div class="mine">
       <div class="cards" id="myCards"></div>
       <div class="info">
@@ -220,7 +230,7 @@ label{font-size:14px;color:var(--dim)}
     </div>
     <div class="wait hidden" id="wait"></div>
   </div>
-  <div class="hint">드래그 또는 ←→↑↓ 로 고개 돌리기 · 더블클릭으로 정면</div>
+  <div class="hint">드래그 또는 ←→↑↓ 로 고개 돌리기 · 더블클릭으로 정면 · Space 카드 크게 보기</div>
 
   <aside id="boardPanel" aria-label="방 게시판">
     <div class="bhd"><h2>방 게시판</h2><button class="ghost" id="boardClose">닫기</button></div>

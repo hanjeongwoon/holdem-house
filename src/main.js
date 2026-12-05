@@ -141,7 +141,6 @@ function cardEl(c, cls) {
 function render() {
   if (!view) return;
   for (const p of view.players) p.avatar = avatars[p.id] || {};
-  scene.update(view, pid);
   const h = view.hand;
   const mine = view.players.find(p => p.id === pid);
   const isHost = hostPid === pid;
@@ -150,12 +149,21 @@ function render() {
   $('hostStart').textContent = running ? '일시정지' : '게임 시작';
   $('stage').textContent = h ? `#${h.num} ${STAGE[h.stage]}` : (running ? '다음 핸드 대기' : '대기 중');
   $('potTxt').textContent = (h ? ` · 팟 ${h.pot.toLocaleString()}` : ` · ${view.players.length}/6명`) + ` · 블라인드 ${view.settings.sb}/${view.settings.bb}`;
-  $('boardStrip').replaceChildren(...(h ? h.board : []).map(c => cardEl(c, 'mc')));
+  // best-hand highlight + board bar (5 slots)
+  const hsMe = h && mine ? h.seats[mine.seat] : null;
+  let hi = [];
+  if (h && h.results?.hands) { const w = h.results.pots[0]?.winners?.[0]; hi = h.results.hands[w]?.cards || []; }
+  else if (hsMe && !hsMe.folded && hsMe.hole[0] !== '??' && h.board.length >= 3) hi = bestHand([...hsMe.hole, ...h.board]).cards;
+  scene.setHi(hi.filter(c => h.board.includes(c)));
+  const slots = [];
+  for (let i = 0; i < 5; i++) { const c = h?.board[i]; const el = c ? cardEl(c, 'bc') : Object.assign(document.createElement('div'), { className: 'bc empty' }); if (c && hi.includes(c)) el.classList.add('hi'); slots.push(el); }
+  $('boardBar').replaceChildren(...slots);
+  scene.update(view, pid);
   // my panel
   const hs = h && mine ? h.seats[mine.seat] : null;
   $('myNick').textContent = me.nick + (isHost ? ' (방장)' : '');
   $('myChips').textContent = mine ? `${mine.chips.toLocaleString()} 칩` + (hs?.bet ? ` · 베팅 ${hs.bet}` : '') : '관전 중';
-  $('myCards').replaceChildren(...(hs && !hs.folded ? hs.hole : []).map(c => cardEl(c, 'bc')));
+  $('myCards').replaceChildren(...(hs && !hs.folded ? hs.hole : []).map(c => { const el = cardEl(c, 'bc'); if (hi.includes(c)) el.classList.add('hi'); return el; }));
   let hn = '';
   if (hs && hs.hole.length === 2 && hs.hole[0] !== '??') {
     if (h.board.length >= 3) hn = bestHand([...hs.hole, ...h.board]).name;
@@ -241,6 +249,7 @@ addEventListener('keydown', e => {
   if (k === 'c' && view?.legal) $('bCall').click();
   if (k === 'r' && view?.legal?.canRaise) $('bRaise').click();
   if (k === 'b') toggleBoard();
+  if (e.key === ' ') { e.preventDefault(); setZoom(!zoomOn); }
 });
 addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
 (function keyLoop() {
@@ -274,6 +283,9 @@ $('leave').onclick = () => {
   location.href = location.pathname + location.search;
 };
 $('avBtn').onclick = () => openAv();
+let zoomOn = false;
+function setZoom(v) { zoomOn = v; scene?.setZoom(v); $('zoomBtn').setAttribute('aria-pressed', v); }
+$('zoomBtn').onclick = () => setZoom(!zoomOn);
 
 // ---------- board ----------
 function toggleBoard(open) {

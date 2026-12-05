@@ -128,6 +128,7 @@ export function drawFace(ctx, a, S = 256) {
       ctx.fillStyle = '#7a2a2a'; ctx.beginPath(); ctx.moveTo(98, 160); ctx.quadraticCurveTo(128, 205, 158, 160); ctx.closePath(); ctx.fill();
       ctx.lineWidth = 5; ctx.stroke(); break;
     case 'flat': ctx.beginPath(); ctx.moveTo(108, 172); ctx.lineTo(148, 172); ctx.stroke(); break;
+    case 'frown': ctx.beginPath(); ctx.moveTo(106, 180); ctx.quadraticCurveTo(128, 160, 150, 180); ctx.stroke(); break;
     case 'smirk': ctx.beginPath(); ctx.moveTo(106, 172); ctx.quadraticCurveTo(136, 178, 154, 160); ctx.stroke(); break;
     case 'o': ctx.lineWidth = 6; ctx.beginPath(); ctx.ellipse(128, 172, 11, 14, 0, 0, 7); ctx.stroke(); break;
     case 'mustache':
@@ -164,7 +165,11 @@ export function buildAvatar(a) {
   const g = new THREE.Group();
   const skin = mat(a.skin, { roughness: .6 }), shirt = mat(a.top, { roughness: .8 }), hairM = mat(a.hairColor, { roughness: .85 }), hatM = mat(a.hatColor, { roughness: .6 });
   const white = mat('#f3f1ec', { roughness: .7 }), dark = mat('#23262e', { roughness: .8 });
-  const add = (geo, m, x = 0, y = 0, z = 0, parent = g) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); parent.add(o); return o; };
+  // rig: g -> up (pivot at hips) -> inner (original coordinates); legs and arms get their own pivots
+  const up = new THREE.Group(); up.position.y = .52; g.add(up);
+  const inner = new THREE.Group(); inner.position.y = -.52; up.add(inner);
+  const add = (geo, m, x = 0, y = 0, z = 0, parent = inner) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); parent.add(o); return o; };
+  const rig = { up, hips: [], knees: [], arms: [] };
   // torso: smooth lathe profile (waist -> chest -> shoulders -> neck)
   const prof = [[0, .52], [.17, .52], [.19, .6], [.21, .78], [.215, .9], [.2, 1.0], [.16, 1.06], [.09, 1.1], [0, 1.11]].map(([x, y]) => new THREE.Vector2(x, y));
   const torsoGeo = new THREE.LatheGeometry(prof, 32);
@@ -183,19 +188,28 @@ export function buildAvatar(a) {
     const pocket = add(new THREE.BoxGeometry(.24, .1, .02), shirt, 0, .66, .17); pocket.rotation.x = -.1;
   }
   if (a.outfit === 'tee') { const col = add(new THREE.TorusGeometry(.085, .014, 8, 24), mat(a.top, { roughness: .9 }), 0, 1.09, .01); col.rotation.x = Math.PI / 2 - .2; }
-  // seated thighs (shins stay hidden under the table)
+  // legs: hip -> thigh -> knee -> shin (seated pose = hip -90deg, knee +90deg)
+  const shoe = mat('#15161a', { roughness: .5 });
   for (const sx of [-1, 1]) {
-    const th = add(new THREE.CapsuleGeometry(.08, .3, 6, 12), dark, sx * .1, .55, .17); th.rotation.x = Math.PI / 2;
+    const hip = new THREE.Group(); hip.position.set(sx * .1, .55, .02); g.add(hip);
+    add(new THREE.CapsuleGeometry(.08, .3, 6, 12), dark, 0, -.2, 0, hip);
+    const knee = new THREE.Group(); knee.position.y = -.4; hip.add(knee);
+    add(new THREE.CapsuleGeometry(.068, .34, 6, 12), dark, 0, -.22, 0, knee);
+    const sh = add(new THREE.BoxGeometry(.11, .07, .2), shoe, 0, -.45, .04, knee);
+    hip.rotation.x = -Math.PI / 2; knee.rotation.x = Math.PI / 2;
+    rig.hips.push(hip); rig.knees.push(knee);
   }
   // arms: shoulder -> elbow -> hand resting toward the table
   const arm = new THREE.CapsuleGeometry(.055, .22, 6, 12), fore = new THREE.CapsuleGeometry(.05, .22, 6, 12);
   for (const sx of [-1, 1]) {
-    add(new THREE.SphereGeometry(.07, 16, 12), shirt, sx * .225, 1.0, 0);
-    const up = add(arm, shirt, sx * .25, .86, .06); up.rotation.x = .45; up.rotation.z = sx * .08;
-    const fo = add(fore, shirt, sx * .21, .76, .27); fo.rotation.x = Math.PI / 2 - .1; fo.rotation.y = sx * -.3;
-    const cuff = add(new THREE.CylinderGeometry(.052, .052, .03, 14), a.outfit === 'suit' ? white : shirt, sx * .17, .75, .4); cuff.rotation.x = Math.PI / 2;
-    const hand = add(new THREE.SphereGeometry(.06, 14, 10), skin, sx * .155, .75, .45); hand.scale.set(1, .7, 1.2);
-    const thumb = add(new THREE.CapsuleGeometry(.016, .04, 4, 8), skin, sx * .12, .77, .45); thumb.rotation.z = sx * 1.2;
+    const sp = new THREE.Group(); sp.position.set(sx * .225, 1.0, 0); inner.add(sp); rig.arms.push(sp);
+    const A = (geo, m, x, y, z) => add(geo, m, x - sx * .225, y - 1.0, z, sp);
+    A(new THREE.SphereGeometry(.07, 16, 12), shirt, sx * .225, 1.0, 0);
+    const ua = A(arm, shirt, sx * .25, .86, .06); ua.rotation.x = .45; ua.rotation.z = sx * .08;
+    const fo = A(fore, shirt, sx * .21, .76, .27); fo.rotation.x = Math.PI / 2 - .1; fo.rotation.y = sx * -.3;
+    const cuff = A(new THREE.CylinderGeometry(.052, .052, .03, 14), a.outfit === 'suit' ? white : shirt, sx * .17, .75, .4); cuff.rotation.x = Math.PI / 2;
+    const hand = A(new THREE.SphereGeometry(.06, 14, 10), skin, sx * .155, .75, .45); hand.scale.set(1, .7, 1.2);
+    const thumb = A(new THREE.CapsuleGeometry(.016, .04, 4, 8), skin, sx * .12, .77, .45); thumb.rotation.z = sx * 1.2;
   }
   const neck = add(new THREE.CylinderGeometry(.06, .068, .1, 14), skin, 0, 1.15, 0);
   // accessory
@@ -212,9 +226,10 @@ export function buildAvatar(a) {
     const s = add(new THREE.TorusGeometry(.12, .011, 8, 32), mat('#f5c542', { metalness: .9, roughness: .25 }), 0, 1.03, .06); s.rotation.x = Math.PI / 2 - .55;
   }
   // head group (rotates with look)
-  const head = new THREE.Group(); head.position.y = 1.36; g.add(head); g.userData.head = head;
+  const head = new THREE.Group(); head.position.y = 1.36; inner.add(head); g.userData.head = head;
   const R = .19, sq = a.head === 'square';
-  const fmat = new THREE.MeshStandardMaterial({ map: faceTexture(a), transparent: true, roughness: .7, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+  const faces = {}, faceOf = mood => faces[mood] ||= faceTexture(mood === 'happy' ? { ...a, eyes: a.eyes === 'shades' ? 'shades' : 'happy', mouth: 'grin', blush: true } : mood === 'sad' ? { ...a, eyes: a.eyes === 'shades' || a.eyes === 'glasses' ? a.eyes : 'sleepy', brows: 'worried', mouth: 'frown' } : a);
+  const fmat = new THREE.MeshStandardMaterial({ map: faceOf('base'), transparent: true, roughness: .7, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
   if (sq) {
     add(new RoundedBox(.34, .36, .32, .07), skin, 0, 0, 0, head);
     add(new THREE.PlaneGeometry(.36, .36), fmat, 0, -.01, .162, head);
@@ -277,6 +292,9 @@ export function buildAvatar(a) {
     add(new THREE.SphereGeometry(.03, 10, 8), mat('#fff'), .045, top + .27, 0, head);
   }
   g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  rig.mood = 'base';
+  rig.setMood = mood => { if (a.faceImg || rig.mood === mood) return; rig.mood = mood; fmat.map = faceOf(mood); fmat.needsUpdate = true; };
+  g.userData.rig = rig;
   return g;
 }
 

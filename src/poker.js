@@ -244,11 +244,13 @@ function finish(t) {
   h.toAct = -1;
   const liveSeats = live(t);
   const results = { pots: [], shown: {}, hands: {} };
+  const pay = {};
+  const give = (seat, amt) => { playerAt(t, seat).chips += amt; pay[seat] = (pay[seat] || 0) + amt; };
   for (const s in h.seats) h.seats[s].bet = 0;
   if (liveSeats.length === 1) {
     const total = Object.values(h.seats).reduce((a, s) => a + s.total, 0);
     const w = liveSeats[0];
-    playerAt(t, w).chips += total;
+    give(w, total);
     results.pots.push({ amount: total, winners: [w], hand: '' });
     addLog(t, `${playerAt(t, w).nick} ${total} 획득`);
   } else {
@@ -271,7 +273,7 @@ function finish(t) {
       prev = L;
       if (!amount) continue;
       if (elig.length === 1 && li > 0) { // uncalled excess returned
-        playerAt(t, elig[0]).chips += amount;
+        give(elig[0], amount);
         results.pots.push({ amount, winners: elig, hand: '' });
         continue;
       }
@@ -285,10 +287,30 @@ function finish(t) {
       winners.sort((a, b) => ((a - t.dealerSeat + MAX_SEATS - 1) % MAX_SEATS) - ((b - t.dealerSeat + MAX_SEATS - 1) % MAX_SEATS));
       const share = Math.floor(amount / winners.length);
       let rem = amount - share * winners.length;
-      for (const w of winners) { playerAt(t, w).chips += share + (rem-- > 0 ? 1 : 0); }
+      for (const w of winners) give(w, share + (rem-- > 0 ? 1 : 0));
       results.pots.push({ amount, winners, hand: results.hands[winners[0]].name });
       addLog(t, `${winners.map(w => playerAt(t, w).nick).join(', ')} ${amount} 획득 (${results.hands[winners[0]].name})`);
     }
+  }
+  // emotions: how much each player won/lost and how close the showdown was
+  const cats = {};
+  for (const s of liveSeats) if (results.hands[s]) cats[s] = results.hands[s].score[0];
+  const catVals = Object.values(cats).sort((a, b) => b - a);
+  results.emotes = {};
+  for (const [s, x] of Object.entries(h.seats)) {
+    const net = (pay[s] || 0) - x.total;
+    if (!net) continue;
+    if (x.folded && -net <= t.settings.bb * 2) continue;
+    let close = 0;
+    if (cats[s] !== undefined && catVals.length > 1) {
+      const losers = Object.keys(cats).filter(o => ((pay[o] || 0) - h.seats[o].total) <= 0).map(o => cats[o]);
+      const rival = net > 0 ? (losers.length ? Math.max(...losers) : catVals[1]) : catVals[0];
+      const diff = Math.abs(cats[s] - rival);
+      close = diff === 0 ? 1 : diff === 1 ? .5 : 0;
+    }
+    const money = Math.min(1, Math.abs(net) / (t.settings.startChips * .6));
+    const i = Math.min(1, .15 + .6 * money + .3 * close + (x.allIn ? .15 : 0));
+    results.emotes[s] = { type: net > 0 ? 'win' : 'lose', i: Math.round(i * 100) / 100, net };
   }
   h.stage = 'showdown';
   h.results = results;
@@ -316,6 +338,7 @@ export function viewFor(t, viewerId) {
       results: h.results ? {
         pots: h.results.pots,
         hands: Object.fromEntries(Object.entries(h.results.hands).map(([s, v]) => [s, { name: v.name, cards: v.cards }])),
+        emotes: h.results.emotes,
       } : null,
     };
   }
