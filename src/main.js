@@ -24,7 +24,7 @@ let posts = [], seenPosts = 0, avatars = {};
 $('nick').value = me.nick;
 const lobPrev = new Preview($('lobPrev')); lobPrev.set(me.avatar);
 const hash = location.hash.replace('#', '').toUpperCase();
-if (/^[A-Z0-9]{5}$/.test(hash)) { $('jcode').value = hash; $('jcode').focus(); }
+if (/^[A-Z0-9]{5,6}$/.test(hash)) { $('jcode').value = hash; $('jcode').focus(); }
 const saved = store.get('khold-create', null);
 if (saved) { $('cSB').value = saved.sb || Math.floor(saved.bb / 2); $('cBB').value = saved.bb; $('cChips').value = saved.startChips; $('cSec').value = saved.turnSeconds; }
 
@@ -73,7 +73,7 @@ async function startHosting(code, settings, tries = 0) {
 $('join').onclick = async () => {
   if (!readNick()) return;
   const code = $('jcode').value.trim().toUpperCase();
-  if (!/^[A-Z0-9]{5}$/.test(code)) { lobErr('5자리 방 코드를 입력해 주세요'); return; }
+  if (!/^[A-Z0-9]{6}$/.test(code)) { lobErr('6자리 방 코드를 입력해 주세요'); return; }
   busy(true); lobErr('방에 연결하는 중…');
   try {
     conn = await joinRoom(NET, code, { onMsg, onClose: () => closed('방장과 연결이 끊겼어요'), onRejoin: () => conn?.send({ t: 'hello', pid, nick: me.nick, avatar: me.avatar }) });

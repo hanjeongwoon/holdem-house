@@ -42,7 +42,7 @@ label{font-size:14px;color:var(--dim)}
 .card h2{font-size:26px}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
 .row>*{flex:1 1 120px}
-.code{text-transform:uppercase;letter-spacing:.3em;font-weight:700;font-size:22px;text-align:center}
+.code{text-transform:uppercase;letter-spacing:.25em;font-weight:700;font-size:22px;text-align:center}
 .note{font-size:13px;color:var(--dim)}
 .err{color:#ff8a8a;font-size:14px;min-height:1.2em}
 @media(max-width:760px){.lob{grid-template-columns:1fr}.me{grid-template-columns:120px 1fr}.me canvas{width:120px;height:150px}}
@@ -168,7 +168,7 @@ label{font-size:14px;color:var(--dim)}
       <div class="card">
         <h2>방 참가하기</h2>
         <div class="row">
-          <input id="jcode" class="code" maxlength="5" placeholder="코드" autocomplete="off" aria-label="방 코드">
+          <input id="jcode" class="code" maxlength="6" placeholder="코드" autocomplete="off" aria-label="방 코드">
           <button class="green" id="join" style="flex:0 0 120px">참가</button>
         </div>
       </div>
