@@ -222,7 +222,7 @@ label{font-size:14px;color:var(--dim)}
       </div>
       <div class="err" id="lobErr" role="alert"></div>
       <p class="note">가상 칩으로만 하는 게임이에요. 방장의 브라우저가 방을 운영하니 방장이 창을 닫으면 방이 닫혀요. 같은 코드로 방장이 다시 들어오면 방이 다시 열려요. 게시판과 공유 외형은 방장 브라우저에 저장돼요.</p>
-      <p class="note" id="ver">버전 2026.12.05-12</p>
+      <p class="note" id="ver">버전 2026.12.05-13</p>
     </div>
   </div>
 </section>
@@ -248,7 +248,7 @@ label{font-size:14px;color:var(--dim)}
     <div class="boardRow">
       <div id="boardBar" aria-label="공용 카드"></div>
       <button class="ghost" id="zoomBtn" aria-pressed="false">카드 크게 보기 <small>Space</small></button>
-      <button class="ghost" id="reactBtn" aria-expanded="false">리액션 <small>1~6</small></button>
+      <button class="ghost" id="reactBtn" aria-expanded="false">리액션 <small>0~9</small></button>
     </div>
     <div class="mine">
       <div class="cards" id="myCards"></div>
@@ -278,12 +278,16 @@ label{font-size:14px;color:var(--dim)}
   </div>
   <div id="reactPop" class="hidden" role="dialog" aria-label="리액션">
     <div class="rgrid">
-      <button data-react="clap">박수 <small>1</small></button>
-      <button data-react="wave">손 흔들기 <small>2</small></button>
+      <button data-react="laugh">웃기 <small>1</small></button>
+      <button data-react="thumbs">엄지척 <small>2</small></button>
       <button data-react="taunt">도발 <small>3</small></button>
-      <button data-react="thumbs">엄지척 <small>4</small></button>
-      <button data-react="cry">울기 <small>5</small></button>
-      <button data-react="laugh">웃기 <small>6</small></button>
+      <button data-react="cry">울기 <small>4</small></button>
+      <button data-react="point">손가락질 <small>5</small></button>
+      <button data-react="yawn">하품 <small>6</small></button>
+      <button data-react="shush">쉿 <small>7</small></button>
+      <button data-react="slowclap">비꼬는 박수 <small>8</small></button>
+      <button data-react="money">칩 내놔 <small>9</small></button>
+      <button data-react="shrug">어쩌라고 <small>0</small></button>
     </div>
     <div class="phr">
       <button data-say="나이스!">나이스!</button><button data-say="빨리 해요~">빨리 해요~</button><button data-say="블러핑이지?">블러핑이지?</button>

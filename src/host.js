@@ -122,7 +122,7 @@ export class RoomHost {
         break;
       case 'sitout': if (p) { p.sitOut = !!m.v; this.pushState(); this.maybeNext(); } break;
       case 'react': {
-        const kinds = ['clap', 'wave', 'taunt', 'thumbs', 'cry', 'laugh', 'say'];
+        const kinds = ['laugh', 'thumbs', 'taunt', 'cry', 'point', 'yawn', 'shush', 'slowclap', 'money', 'shrug', 'clap', 'wave', 'say'];
         if (!p || !kinds.includes(m.kind) || Date.now() - (this.lastReact[pid] || 0) < 900) return;
         this.lastReact[pid] = Date.now();
         this.broadcast({ t: 'react', pid, kind: m.kind, text: clean(m.text, 30) });

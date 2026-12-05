@@ -151,7 +151,7 @@ function updMute() { const m = isMuted(); $('muteBtn').textContent = m ? '소리
 $('muteBtn').onclick = () => { setMuted(!isMuted()); updMute(); unlock(); play('pop'); };
 
 // reactions
-const REACT_LABEL = { clap: '👏 짝짝짝!', wave: '👋 안녕~', taunt: '😤 덤벼!', thumbs: '👍 최고!', cry: '😭 흑흑…', laugh: '🤣 하하하!' };
+const REACT_LABEL = { laugh: '🤣 하하하!', thumbs: '👍 최고!', taunt: '😤 덤벼!', cry: '😭 흑흑…', point: '👉🤣 너 졌어 ㅋㅋ', yawn: '🥱 하암~ 지루해', shush: '🤫 쉿, 조용~', slowclap: '👏… 자알~ 했네', money: '💸 칩 잘 받을게~', shrug: '🤷 어쩌라고~', clap: '👏 짝짝짝!', wave: '👋 안녕~' };
 let bubbleT;
 function onReact(m) {
   const kind = String(m.kind), text = String(m.text || '');
@@ -162,7 +162,7 @@ function onReact(m) {
   } else if (!scene?.react(m.pid, kind, text)) {
     const w = watchers.find(x => x.id === m.pid); if (w) toast(`${w.nick}: ${text || REACT_LABEL[kind] || ''}`);
   }
-  play(kind === 'clap' ? 'chip' : 'pop');
+  play(kind === 'slowclap' || kind === 'money' ? 'chip' : 'pop');
 }
 const sendReact = (kind, text) => { conn?.send({ t: 'react', kind, text }); };
 function toggleReact(v) { const o = v ?? $('reactPop').classList.contains('hidden'); $('reactPop').classList.toggle('hidden', !o); $('reactBtn').setAttribute('aria-expanded', o); }
@@ -349,7 +349,7 @@ addEventListener('keydown', e => {
   if (k === 'r' && view?.legal?.canRaise) $('bRaise').click();
   if (k === 'b') toggleBoard();
   if (e.key === ' ') { e.preventDefault(); setZoom(!zoomOn); }
-  const rk = ['clap', 'wave', 'taunt', 'thumbs', 'cry', 'laugh'][+e.key - 1]; if (rk) sendReact(rk);
+  const rk = /^[0-9]$/.test(e.key) && ['shrug', 'laugh', 'thumbs', 'taunt', 'cry', 'point', 'yawn', 'shush', 'slowclap', 'money'][+e.key]; if (rk) sendReact(rk);
 });
 addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
 (function keyLoop() {

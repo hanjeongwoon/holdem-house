@@ -378,7 +378,7 @@ export class PokerScene {
     if (!so) return false;
     so.react = { kind, t0: this.clock.elapsedTime };
     if (so.bubble) so.g.remove(so.bubble);
-    const label = text || { clap: '👏 짝짝짝!', wave: '👋 안녕~', taunt: '😤 덤벼!', thumbs: '👍 최고!', cry: '😭 흑흑…', laugh: '🤣 하하하!' }[kind] || '';
+    const label = text || { laugh: '🤣 하하하!', thumbs: '👍 최고!', taunt: '😤 덤벼!', cry: '😭 흑흑…', point: '👉🤣 너 졌어 ㅋㅋ', yawn: '🥱 하암~ 지루해', shush: '🤫 쉿, 조용~', slowclap: '👏… 자알~ 했네', money: '💸 칩 잘 받을게~', shrug: '🤷 어쩌라고~', clap: '👏 짝짝짝!', wave: '👋 안녕~' }[kind] || '';
     if (label) {
       so.bubble = textSprite([{ t: label, s: 64, b: true, c: '#1d1408' }], { h: 120, scale: .72, bg: 'rgba(255,240,200,.96)', border: '#1d1408' });
       so.bubble.position.copy(so.base).setY(2.06); so.g.add(so.bubble);

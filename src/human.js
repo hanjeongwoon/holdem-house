@@ -489,7 +489,7 @@ function makeRig(B, model, bones, FU) {
   const F = { sl: 0, sr: 0, open: 0, frown: 0, bu: 0, ang: 0, cl: 0, cr: 0 };
   let blinkT = 2 + Math.random() * 3, tt = 0;
   const S = { sit: 1, lean: 0, rise: 0, back: 0, yaw: 0, pitch: 0, roll: 0, sway: 0, arms: {} };
-  for (const s of ['l', 'r']) S.arms[s] = { t: null, pole: V(), f: V(), pn: V(), hw: 0, curl: .35, th: 0, pr: 0 };
+  for (const s of ['l', 'r']) S.arms[s] = { t: null, pole: V(), f: V(), pn: V(), hw: 0, curl: .35, th: 0, pr: 0, fc: [.35, .35, .35, .35], sh: 0 };
   const lerp = (a, b, k) => a + (b - a) * k;
 
   function apply(T, dt) {
@@ -524,10 +524,14 @@ function makeRig(B, model, bones, FU) {
     const Gn = G3.clone().multiply(Dn), Gh = Gn.clone().multiply(Dh);
     const pn = fk(G3, 'neck_01', 'spine_03', p3), ph = fk(Gn, 'Head', 'neck_01', pn);
     // arms: 1) smooth the targets
-    const SP = {}, HC = {};
+    const SP = {}, HC = {}, SG = {};
     for (const s of ['l', 'r']) {
       const sg = s === 'l' ? 1 : -1, A = S.arms[s], TA = T[s] || {};
-      const pc = fk(G3, 'clavicle_' + s, 'spine_03', p3), ps = SP[s] = fk(G3, 'upperarm_' + s, 'clavicle_' + s, pc);
+      const pc = fk(G3, 'clavicle_' + s, 'spine_03', p3);
+      // shoulder shrug: raise the clavicle
+      A.sh = lerp(A.sh, (TA.shrug ?? T.shrug) || 0, Math.min(1, dt * 12));
+      const Dc = qAxis(Z, sg * A.sh * .32); setRel('clavicle_' + s, Dc); const Gc = SG[s] = G3.clone().multiply(Dc);
+      const ps = SP[s] = fk(Gc, 'upperarm_' + s, 'clavicle_' + s, pc);
       // target in character space
       let tgt = TA.t ? V(TA.t[0] * sg, TA.t[1], TA.t[2]) : V(sg * .2, .5, .05);
       if (TA.sp === 'head') tgt = ph.clone().add(V(TA.t[0] * sg, TA.t[1], TA.t[2]).applyQuaternion(Gh));
@@ -535,7 +539,7 @@ function makeRig(B, model, bones, FU) {
       const pole = TA.pole ? V(TA.pole[0] * sg, TA.pole[1], TA.pole[2]) : V(sg * .6, -.6, -.5);
       const ak = Math.min(1, dt * (TA.speed || T.speed || 10));
       if (!A.t) { A.t = tgt.clone(); A.pole.copy(pole); } else { A.t.lerp(tgt, ak); A.pole.lerp(pole, ak); }
-      A.curl = lerp(A.curl, TA.curl ?? .35, ak); A.th = lerp(A.th, TA.thumb ? 1 : 0, ak); A.pr = lerp(A.pr, TA.pr || 0, ak);
+      A.curl = lerp(A.curl, TA.curl ?? .35, ak); for (let j = 0; j < 4; j++) A.fc[j] = lerp(A.fc[j], TA.fc ? TA.fc[j] : (TA.curl ?? .35), ak); A.th = lerp(A.th, TA.thumb ? 1 : 0, ak); A.pr = lerp(A.pr, TA.pr || 0, ak);
       A.hw = lerp(A.hw, TA.f ? 1 : 0, ak);
       if (TA.f) { A.f.lerp(V(TA.f[0] * sg, TA.f[1], TA.f[2]), ak).normalize(); A.pn.lerp(V(TA.pn[0] * sg, TA.pn[1], TA.pn[2]), ak).normalize(); }
       // palm centre: a little past the wrist along the fingers (or along the reach when the hand follows the forearm)
@@ -568,7 +572,7 @@ function makeRig(B, model, bones, FU) {
       let n2 = d1.clone().addScaledVector(d2, -d1.dot(d2)); n2 = n2.lengthSq() < 1e-6 ? n.clone() : n2.normalize().negate();
       const frame = (d, nn) => { const bx = d.clone().multiplyScalar(sg), bz = nn.clone(), by = bz.clone().cross(bx); return basisQ(bx, by, bz); };
       const Gu = frame(d1, n), Gf = qAxis(d2, sg * A.pr).multiply(frame(d2, n2));
-      setAbs('upperarm_' + s, G3, Gu); setAbs('lowerarm_' + s, Gu, Gf);
+      setAbs('upperarm_' + s, SG[s], Gu); setAbs('lowerarm_' + s, Gu, Gf);
       let Gw = Gf;
       if (A.hw > .01 && A.f.lengthSq() > .5) {
         const f = A.f.clone().normalize(), pnv = A.pn.clone().addScaledVector(f, -A.pn.dot(f)).normalize();
@@ -578,12 +582,12 @@ function makeRig(B, model, bones, FU) {
       setAbs('hand_' + s, Gf, Gw);
       // fingers + thumb
       const c = A.curl;
-      for (const f of FING) {
-        const sp = f === 'index' ? -.06 : f === 'middle' ? 0 : f === 'ring' ? .05 : .1;
-        setRel(`${f}_01_${s}`, qAxis(Z, -sg * c * 1.45).multiply(qAxis(Y, sg * sp * (1 - c))));
-        setRel(`${f}_02_${s}`, qAxis(Z, -sg * c * 1.65));
-        setRel(`${f}_03_${s}`, qAxis(Z, -sg * c * 1.1));
-      }
+      FING.forEach((f, j) => {
+        const sp = f === 'index' ? -.06 : f === 'middle' ? 0 : f === 'ring' ? .05 : .1, cf = A.fc[j];
+        setRel(`${f}_01_${s}`, qAxis(Z, -sg * cf * 1.45).multiply(qAxis(Y, sg * sp * (1 - cf))));
+        setRel(`${f}_02_${s}`, qAxis(Z, -sg * cf * 1.65));
+        setRel(`${f}_03_${s}`, qAxis(Z, -sg * cf * 1.1));
+      });
       // thumb: 0 = tucked along the fist / relaxed, 1 = straight out, pointing up from the fist
       const tr = thumbRest[s], up = V(sg * .1, .25, 1).normalize();
       const tk = TA.tuck || [.9, -.1, -.4], tuck = V(sg * tk[0], tk[1], tk[2]).normalize();
