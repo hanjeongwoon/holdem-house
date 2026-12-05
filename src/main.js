@@ -9,7 +9,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } },
 };
-const NET = new URLSearchParams(location.search).get('net') === 'local' ? 'local' : 'peer';
+const NET = new URLSearchParams(location.search).get('net') === 'local' ? 'local' : 'relay';
 let pid = sessionStorage.getItem('khold-pid');
 if (!pid) { pid = 'u' + Math.random().toString(36).slice(2, 12); sessionStorage.setItem('khold-pid', pid); }
 
@@ -18,7 +18,7 @@ let myAvatars = store.get('khold-my-avatars', []).map(sanitize);
 let lib = [];
 let conn = null, host = null, hostTransport = null, scene = null;
 let view = null, running = false, hostPid = null, turnLeft = 0, stateAt = 0;
-let posts = [], seenPosts = 0;
+let posts = [], seenPosts = 0, avatars = {};
 
 // ---------- lobby ----------
 $('nick').value = me.nick;
@@ -26,7 +26,7 @@ const lobPrev = new Preview($('lobPrev')); lobPrev.set(me.avatar);
 const hash = location.hash.replace('#', '').toUpperCase();
 if (/^[A-Z0-9]{5}$/.test(hash)) { $('jcode').value = hash; $('jcode').focus(); }
 const saved = store.get('khold-create', null);
-if (saved) { $('cBB').value = saved.bb; $('cChips').value = saved.startChips; $('cSec').value = saved.turnSeconds; }
+if (saved) { $('cSB').value = saved.sb || Math.floor(saved.bb / 2); $('cBB').value = saved.bb; $('cChips').value = saved.startChips; $('cSec').value = saved.turnSeconds; }
 
 function lobErr(t) { $('lobErr').textContent = t; }
 function readNick() {
@@ -38,8 +38,8 @@ function busy(b) { $('create').disabled = $('join').disabled = b; }
 
 $('create').onclick = async () => {
   if (!readNick()) return;
-  const settings = { bb: Math.max(2, +$('cBB').value || 20), startChips: Math.max(100, +$('cChips').value || 1000), turnSeconds: Math.min(120, Math.max(10, +$('cSec').value || 30)) };
-  settings.sb = Math.floor(settings.bb / 2);
+  const settings = { sb: Math.max(1, +$('cSB').value || 10), bb: Math.max(2, +$('cBB').value || 20), startChips: Math.max(100, +$('cChips').value || 1000), turnSeconds: Math.min(120, Math.max(10, +$('cSec').value || 30)) };
+  settings.sb = Math.min(settings.sb, settings.bb);
   store.set('khold-create', settings);
   busy(true); lobErr('방을 여는 중…');
   try { await startHosting(makeCode(), settings); }
@@ -76,7 +76,7 @@ $('join').onclick = async () => {
   if (!/^[A-Z0-9]{5}$/.test(code)) { lobErr('5자리 방 코드를 입력해 주세요'); return; }
   busy(true); lobErr('방에 연결하는 중…');
   try {
-    conn = await joinRoom(NET, code, { onMsg, onClose: () => closed('방장과 연결이 끊겼어요') });
+    conn = await joinRoom(NET, code, { onMsg, onClose: () => closed('방장과 연결이 끊겼어요'), onRejoin: () => conn?.send({ t: 'hello', pid, nick: me.nick, avatar: me.avatar }) });
     enterGame(code);
     conn.send({ t: 'hello', pid, nick: me.nick, avatar: me.avatar });
   } catch (e) {
@@ -113,6 +113,7 @@ function onMsg(m) {
   switch (m.t) {
     case 'welcome': break;
     case 'reject': closed(m.reason); break;
+    case 'avs': if (m.avs && typeof m.avs === 'object') { avatars = m.avs; if (view) render(); } break;
     case 'state': view = m.v; running = m.running; hostPid = m.host; turnLeft = m.turnLeft; stateAt = performance.now(); render(); break;
     case 'board': posts = Array.isArray(m.posts) ? m.posts : []; renderBoard(); break;
     case 'lib': lib = (Array.isArray(m.lib) ? m.lib : []).map(sanitize); if (!$('avModal').classList.contains('hidden') && avTab === 'shared') renderAvPane(); break;
@@ -139,6 +140,7 @@ function cardEl(c, cls) {
 
 function render() {
   if (!view) return;
+  for (const p of view.players) p.avatar = avatars[p.id] || {};
   scene.update(view, pid);
   const h = view.hand;
   const mine = view.players.find(p => p.id === pid);
@@ -147,7 +149,7 @@ function render() {
   $('hostSet').classList.toggle('hidden', !isHost);
   $('hostStart').textContent = running ? '일시정지' : '게임 시작';
   $('stage').textContent = h ? `#${h.num} ${STAGE[h.stage]}` : (running ? '다음 핸드 대기' : '대기 중');
-  $('potTxt').textContent = h ? ` · 팟 ${h.pot.toLocaleString()}` : ` · ${view.players.length}/6명`;
+  $('potTxt').textContent = (h ? ` · 팟 ${h.pot.toLocaleString()}` : ` · ${view.players.length}/6명`) + ` · 블라인드 ${view.settings.sb}/${view.settings.bb}`;
   $('boardStrip').replaceChildren(...(h ? h.board : []).map(c => cardEl(c, 'mc')));
   // my panel
   const hs = h && mine ? h.seats[mine.seat] : null;
@@ -261,11 +263,11 @@ $('copyLink').onclick = async () => {
 };
 $('hostStart').onclick = () => conn.send({ t: running ? 'pause' : 'start' });
 $('hostSet').onclick = () => {
-  const s = view.settings; $('sBB').value = s.bb; $('sChips').value = s.startChips; $('sSec').value = s.turnSeconds;
+  const s = view.settings; $('sSB').value = s.sb; $('sBB').value = s.bb; $('sChips').value = s.startChips; $('sSec').value = s.turnSeconds;
   $('setModal').classList.remove('hidden');
 };
 $('setCancel').onclick = () => $('setModal').classList.add('hidden');
-$('setSave').onclick = () => { conn.send({ t: 'settings', bb: +$('sBB').value, startChips: +$('sChips').value, turnSeconds: +$('sSec').value }); $('setModal').classList.add('hidden'); };
+$('setSave').onclick = () => { conn.send({ t: 'settings', sb: +$('sSB').value, bb: +$('sBB').value, startChips: +$('sChips').value, turnSeconds: +$('sSec').value }); $('setModal').classList.add('hidden'); };
 $('leave').onclick = () => {
   if (host && !$('leave').dataset.sure) { $('leave').dataset.sure = 1; $('leave').textContent = '방이 닫혀요. 정말 나가기'; setTimeout(() => { delete $('leave').dataset.sure; $('leave').textContent = '나가기'; }, 3000); return; }
   try { conn?.close(); hostTransport?.close(); } catch { }
@@ -391,7 +393,7 @@ function editor() {
     field(label, o);
   };
   sw('skin', '피부색', SKINS); opt('head', '얼굴형'); opt('hair', '머리'); sw('hairColor', '머리색', COLORS);
-  opt('eyes', '눈'); opt('mouth', '입'); opt('hat', '모자'); sw('hatColor', '모자색', COLORS); sw('top', '옷 색', COLORS); opt('acc', '액세서리');
+  opt('brows', '눈썹'); opt('eyes', '눈'); opt('mouth', '입'); opt('hat', '모자'); sw('hatColor', '모자색', COLORS); opt('outfit', '옷'); sw('top', '옷 색', COLORS); opt('acc', '액세서리');
   const bl = document.createElement('div'); bl.className = 'opt';
   [['볼터치 켜기', true], ['볼터치 끄기', false]].forEach(([t, v]) => { const b = document.createElement('button'); b.textContent = t; b.setAttribute('aria-pressed', draft.blush === v); b.onclick = () => { setDraft({ ...draft, blush: v }); bl.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); }; bl.append(b); });
   field('볼터치', bl);

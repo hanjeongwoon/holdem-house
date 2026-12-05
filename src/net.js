@@ -1,7 +1,16 @@
-// Transport layer: PeerJS (WebRTC P2P) or BroadcastChannel (same-browser tabs, for testing)
-import { Peer } from 'peerjs';
+// Transport layer.
+//  - 'relay' (default): messages go through public MQTT-over-WebSocket brokers, so it works
+//    across any network (no direct device-to-device connection needed).
+//  - 'local': BroadcastChannel between tabs of one browser (testing).
+import mqtt from 'mqtt';
 
-const PREFIX = 'khold-room-';
+const params = new URLSearchParams(location.search);
+const BROKERS = params.get('broker') ? [params.get('broker')] : [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+];
+const NS = 'khold/v2/';
+const HB = 4000, DEAD = 45000;
 
 export function makeCode() {
   const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -10,57 +19,111 @@ export function makeCode() {
   return s;
 }
 
-// Host: listens for clients. onMsg(clientKey, msg), onOpen(clientKey), onClose(clientKey)
+function connectBroker(url, opts = {}, timeout = 7000) {
+  return new Promise((resolve, reject) => {
+    const c = mqtt.connect(url, { keepalive: 20, reconnectPeriod: 2000, connectTimeout: timeout, clean: true, ...opts });
+    const t = setTimeout(() => { c.end(true); reject(new Error('timeout')); }, timeout);
+    c.once('connect', () => { clearTimeout(t); resolve(c); });
+    c.once('error', () => { });
+  });
+}
+const enc = o => JSON.stringify(o);
+const dec = b => { try { return JSON.parse(typeof b === 'string' ? b : new TextDecoder().decode(b)); } catch { return null; } };
+
+// Host: listens for clients. h = {onMsg(key,msg), onOpen(key), onClose(key)}
 export function hostRoom(mode, code, h) {
   if (mode === 'local') return localHost(code, h);
   return new Promise((resolve, reject) => {
-    const peer = new Peer(PREFIX + code.toLowerCase(), { debug: 0 });
-    const conns = new Map();
-    let opened = false;
-    peer.on('open', () => {
-      opened = true;
-      resolve({
-        send(key, msg) { const c = conns.get(key); if (c && c.open) try { c.send(msg); } catch (e) { } },
-        kick(key) { const c = conns.get(key); if (c) c.close(); },
-        close() { peer.destroy(); },
+    const hostTopic = NS + code + '/h';
+    const clients = new Map(); // key -> {c: broker client, seen}
+    const brokers = [];
+    let resolved = false, failures = 0;
+    const api = {
+      send(key, msg) { const x = clients.get(key); if (x) x.c.publish(NS + code + '/c/' + key, enc(msg)); },
+      kick(key) { this.send(key, { sys: 'kick' }); },
+      close() {
+        for (const k of clients.keys()) this.send(k, { sys: 'kick' });
+        clearInterval(iv); setTimeout(() => brokers.forEach(b => b.end(true)), 300);
+      },
+    };
+    const iv = setInterval(() => {
+      const now = Date.now();
+      for (const [k, x] of clients) {
+        if (now - x.seen > DEAD) { clients.delete(k); h.onClose?.(k); }
+        else x.c.publish(NS + code + '/c/' + k, enc({ sys: 'hb' }));
+      }
+    }, HB);
+    BROKERS.forEach(url => connectBroker(url).then(c => {
+      brokers.push(c);
+      c.subscribe(hostTopic);
+      c.on('message', (topic, payload) => {
+        if (topic !== hostTopic) return;
+        const m = dec(payload); if (!m || typeof m.from !== 'string' || m.from.length > 40) return;
+        const key = m.from;
+        if (m.sys === 'open') {
+          const isNew = !clients.has(key);
+          clients.set(key, { c, seen: Date.now() });
+          c.publish(NS + code + '/c/' + key, enc({ sys: 'ok' }));
+          if (isNew) h.onOpen?.(key);
+          return;
+        }
+        const x = clients.get(key);
+        if (!x) { if (m.sys !== 'bye') c.publish(NS + code + '/c/' + key, enc({ sys: 'who' })); return; }
+        x.seen = Date.now();
+        if (m.sys === 'bye') { clients.delete(key); h.onClose?.(key); return; }
+        if (m.sys === 'ping') return;
+        if (m.msg) h.onMsg(key, m.msg);
       });
-    });
-    peer.on('connection', conn => {
-      const key = conn.peer;
-      conn.on('open', () => { conns.set(key, conn); h.onOpen?.(key); });
-      conn.on('data', d => h.onMsg(key, d));
-      conn.on('close', () => { conns.delete(key); h.onClose?.(key); });
-      conn.on('error', () => { });
-    });
-    peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
-    peer.on('error', e => {
-      if (!opened) reject(e.type === 'unavailable-id' ? new Error('id-taken') : new Error(e.type || 'net'));
-    });
+      if (!resolved) { resolved = true; resolve(api); }
+    }).catch(() => { if (++failures === BROKERS.length && !resolved) reject(new Error('중계 서버에 연결할 수 없어요')); }));
   });
 }
 
-// Client: connects to host. returns {send, close}
+// Client
 export function joinRoom(mode, code, h) {
   if (mode === 'local') return localJoin(code, h);
-  return new Promise((resolve, reject) => {
-    const peer = new Peer({ debug: 0 });
-    let done = false;
-    const fail = (m) => { if (!done) { done = true; reject(new Error(m)); peer.destroy(); } };
-    const timer = setTimeout(() => fail('timeout'), 15000);
-    peer.on('open', () => {
-      const conn = peer.connect(PREFIX + code.toLowerCase(), { reliable: true });
-      conn.on('open', () => {
-        done = true; clearTimeout(timer);
-        resolve({ send(m) { if (conn.open) conn.send(m); }, close() { peer.destroy(); } });
+  const me = 'c' + Math.random().toString(36).slice(2, 11);
+  const hostTopic = NS + code + '/h', myTopic = NS + code + '/c/' + me;
+  const tryBroker = url => new Promise((resolve, reject) => {
+    connectBroker(url, { will: { topic: hostTopic, payload: enc({ from: me, sys: 'bye' }), qos: 0 } }).then(c => {
+      let ok = false, lastHost = Date.now(), ping;
+      const t = setTimeout(() => { if (!ok) { c.end(true); reject(new Error('not-found')); } }, 5000);
+      c.subscribe(myTopic, () => c.publish(hostTopic, enc({ from: me, sys: 'open' })));
+      c.on('message', (topic, payload) => {
+        if (topic !== myTopic) return;
+        const m = dec(payload); if (!m) return;
+        lastHost = Date.now();
+        if (m.sys === 'who') { c.publish(hostTopic, enc({ from: me, sys: 'open' })); return; }
+        if (m.sys === 'ok') {
+          if (ok) { h.onRejoin?.(); return; } // re-ack after reconnect
+          ok = true; clearTimeout(t);
+          ping = setInterval(() => {
+            const quiet = Date.now() - lastHost;
+            if (quiet > 90000) { clearInterval(ping); h.onClose?.(); return; }
+            c.publish(hostTopic, enc(quiet > 12000 ? { from: me, sys: 'open' } : { from: me, sys: 'ping' }));
+          }, HB);
+          addEventListener('pagehide', () => c.publish(hostTopic, enc({ from: me, sys: 'bye' })));
+          resolve({
+            send(msg) { c.publish(hostTopic, enc({ from: me, msg })); },
+            close() { clearInterval(ping); c.publish(hostTopic, enc({ from: me, sys: 'bye' })); setTimeout(() => c.end(true), 200); },
+          });
+          return;
+        }
+        if (m.sys === 'kick') { clearInterval(ping); h.onClose?.(); return; }
+        if (m.sys) return;
+        h.onMsg(m);
       });
-      conn.on('data', d => h.onMsg(d));
-      conn.on('close', () => { if (done) h.onClose?.(); });
-    });
-    peer.on('error', e => {
-      if (!done) fail(e.type === 'peer-unavailable' ? 'not-found' : (e.type || 'net'));
-      else if (e.type === 'network' || e.type === 'server-error') { /* keep data channel */ }
-    });
+      // after a dropped connection, re-announce so the host keeps us
+      c.on('connect', () => { if (ok) { c.subscribe(myTopic); c.publish(hostTopic, enc({ from: me, sys: 'open' })); } });
+    }).catch(reject);
   });
+  return (async () => {
+    let last;
+    for (const url of BROKERS) {
+      try { return await tryBroker(url); } catch (e) { last = e; }
+    }
+    throw last?.message === 'not-found' ? last : new Error('중계 서버에 연결할 수 없어요');
+  })();
 }
 
 // ---- local (BroadcastChannel) ----

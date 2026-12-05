@@ -10,12 +10,15 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "peerjs": "^1.5.5",
+    "mqtt": "^5.17.0",
     "three": "^0.170.0"
   },
   "type": "module",
   "devDependencies": {
+    "aedes": "^0.51.3",
     "esbuild": "^0.28.2",
-    "playwright-core": "^1.65.2"
+    "playwright-core": "^1.65.2",
+    "websocket-stream": "^5.5.2",
+    "ws": "^8.23.1"
   }
 }

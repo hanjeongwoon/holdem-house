@@ -158,6 +158,7 @@ label{font-size:14px;color:var(--dim)}
       <div class="card">
         <h2>방 만들기</h2>
         <div class="row">
+          <div><label for="cSB">스몰 블라인드</label><input id="cSB" type="number" value="10" min="1"></div>
           <div><label for="cBB">빅 블라인드</label><input id="cBB" type="number" value="20" min="2"></div>
           <div><label for="cChips">시작 칩</label><input id="cChips" type="number" value="1000" min="100"></div>
           <div><label for="cSec">턴 시간(초)</label><input id="cSec" type="number" value="30" min="10" max="120"></div>
@@ -172,7 +173,7 @@ label{font-size:14px;color:var(--dim)}
         </div>
       </div>
       <div class="err" id="lobErr" role="alert"></div>
-      <p class="note">가상 칩으로만 하는 게임이에요. 방장의 브라우저가 방을 운영하니 방장이 창을 닫으면 방이 닫혀요. 게시판과 공유 외형은 방장 브라우저에 저장돼요.</p>
+      <p class="note">가상 칩으로만 하는 게임이에요. 방장의 브라우저가 방을 운영하니 방장이 창을 닫으면 방이 닫혀요. 같은 코드로 방장이 다시 들어오면 방이 다시 열려요. 게시판과 공유 외형은 방장 브라우저에 저장돼요.</p>
     </div>
   </div>
 </section>
@@ -236,6 +237,7 @@ label{font-size:14px;color:var(--dim)}
     <h2>방 설정</h2>
     <p class="note" style="margin:0">핸드가 끝난 뒤에 적용돼요.</p>
     <div class="row">
+      <div><label for="sSB">스몰 블라인드</label><input id="sSB" type="number" min="1"></div>
       <div><label for="sBB">빅 블라인드</label><input id="sBB" type="number" min="2"></div>
       <div><label for="sChips">시작/리바이 칩</label><input id="sChips" type="number" min="100"></div>
       <div><label for="sSec">턴 시간(초)</label><input id="sSec" type="number" min="10" max="120"></div>

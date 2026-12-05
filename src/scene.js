@@ -96,6 +96,11 @@ export class PokerScene {
     this.button = new THREE.Mesh(new THREE.CylinderGeometry(.07, .07, .02, 24), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .3 }));
     const bt = textSprite([{ t: 'D', s: 120, b: true, c: '#111' }], { bg: 'rgba(0,0,0,0)', h: 160, scale: .12 }); bt.position.y = .03; this.button.add(bt);
     this.button.castShadow = true; this.world.add(this.button);
+    this.blinds = ['SB', 'BB'].map((t, i) => {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(.055, .055, .018, 24), new THREE.MeshStandardMaterial({ color: i ? 0xffd166 : 0x5aa9ff, roughness: .35 }));
+      const l = textSprite([{ t, s: 96, b: true, c: '#111' }], { bg: 'rgba(0,0,0,0)', h: 160, scale: .13 }); l.position.y = .03; m.add(l);
+      m.castShadow = true; this.world.add(m); return m;
+    });
     this.turnRing = new THREE.Mesh(new THREE.TorusGeometry(.26, .014, 8, 48), new THREE.MeshBasicMaterial({ color: 0xffd166 }));
     this.turnRing.rotation.x = Math.PI / 2; this.turnRing.visible = false; this.world.add(this.turnRing);
     this.looks = {};
@@ -287,6 +292,11 @@ export class PokerScene {
     // dealer button + turn ring
     this.button.visible = !!h && view.dealerSeat >= 0;
     if (this.button.visible) this.button.position.copy(this.polar(view.dealerSeat, .86, TABLE_Y + .01, .3));
+    const showBl = !!h && h.stage !== 'showdown';
+    [h?.sbSeat, h?.bbSeat].forEach((s, i) => {
+      const m = this.blinds[i]; m.visible = showBl && s >= 0 && !(i === 0 && s === view.dealerSeat && false);
+      if (m.visible) m.position.copy(this.polar(s, .88, TABLE_Y + .01, i ? -.5 : -.38));
+    });
     this.turnRing.visible = !!h && h.toAct >= 0;
     if (this.turnRing.visible) this.turnRing.position.copy(this.polar(h.toAct, 1.0, TABLE_Y + .01));
   }

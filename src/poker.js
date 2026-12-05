@@ -75,9 +75,15 @@ export function createTable(settings = {}) {
 export function seatOf(t, id) { return t.players[id]?.seat ?? -1; }
 export function playerAt(t, seat) { return Object.values(t.players).find(p => p.seat === seat); }
 export function freeSeat(t) {
-  const taken = new Set(Object.values(t.players).map(p => p.seat));
-  for (let s = 0; s < MAX_SEATS; s++) if (!taken.has(s)) return s;
-  return -1;
+  // spread players around the table: pick the free seat farthest from everyone
+  const taken = Object.values(t.players).map(p => p.seat);
+  let best = -1, bestD = -1;
+  for (const s of [0, 3, 2, 5, 4, 1]) {
+    if (taken.includes(s)) continue;
+    const d = taken.length ? Math.min(...taken.map(o => Math.min((s - o + MAX_SEATS) % MAX_SEATS, (o - s + MAX_SEATS) % MAX_SEATS))) : 9;
+    if (d > bestD) { bestD = d; best = s; }
+  }
+  return best;
 }
 
 function nextSeat(from, pred) {
@@ -122,8 +128,8 @@ export function startHand(t, rng = Math.random) {
     sbSeat, bbSeat, currentBet: 0, minRaise: t.settings.bb, toAct: -1,
     results: null, turnStarted: Date.now(),
   };
-  post(t, sbSeat, t.settings.sb, 'SB');
-  post(t, bbSeat, t.settings.bb, 'BB');
+  post(t, sbSeat, t.settings.sb, '스몰 블라인드');
+  post(t, bbSeat, t.settings.bb, '빅 블라인드');
   t.hand.currentBet = Math.max(seats[sbSeat].bet, seats[bbSeat].bet, t.settings.bb);
   t.hand.minRaise = t.settings.bb;
   addLog(t, `#${t.handNum} 핸드 시작`);
@@ -292,7 +298,7 @@ function finish(t) {
 // Public view for a given viewer id
 export function viewFor(t, viewerId) {
   const h = t.hand;
-  const players = Object.values(t.players).map(p => ({ id: p.id, nick: p.nick, avatar: p.avatar, seat: p.seat, chips: p.chips, connected: p.connected, sitOut: p.sitOut }));
+  const players = Object.values(t.players).map(p => ({ id: p.id, nick: p.nick, seat: p.seat, chips: p.chips, connected: p.connected, sitOut: p.sitOut }));
   let hand = null;
   if (h) {
     const seats = {};
