@@ -183,6 +183,7 @@ label{font-size:14px;color:var(--dim)}
   #reactPop,#myBubble{bottom:auto;top:calc(60px + env(safe-area-inset-top))}
   .acts small,.rgrid small,#reactBtn small{display:none}
 }
+#closedModal{position:fixed;inset:0;background:rgba(0,0,0,.7);display:grid;place-items:center;z-index:30;padding:12px}
 #setModal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center;z-index:20;padding:12px}
 </style>
 </head>
@@ -301,6 +302,14 @@ label{font-size:14px;color:var(--dim)}
     </form>
   </aside>
 </section>
+
+<div id="closedModal" class="hidden" role="alertdialog" aria-modal="true" aria-labelledby="closedMsg">
+  <div class="card" style="width:min(380px,100%);text-align:center">
+    <h2 id="closedMsg">방이 닫혔어요</h2>
+    <p class="note" style="margin:0">로비로 돌아가서 새 방을 만들거나 다른 방에 참가해 주세요.</p>
+    <button class="gold" id="closedBtn">로비로 돌아가기</button>
+  </div>
+</div>
 
 <div id="setModal" class="hidden">
   <div class="card" style="width:min(420px,100%)">

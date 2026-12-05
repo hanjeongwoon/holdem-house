@@ -20,7 +20,7 @@ let myAvatars = store.get('khold-my-avatars', []).map(sanitize);
 let lib = [];
 let conn = null, host = null, hostTransport = null, scene = null;
 let view = null, running = false, hostPid = null, turnLeft = 0, stateAt = 0;
-let posts = [], seenPosts = 0, avatars = {}, watchers = [];
+let posts = [], seenPosts = 0, avatars = {}, watchers = [], avLocked = false, roomClosed = false;
 
 // ---------- lobby ----------
 $('nick').value = me.nick;
@@ -62,6 +62,7 @@ async function startHosting(code, settings, tries = 0) {
     throw e;
   }
   hostTransport = tr;
+  addEventListener('pagehide', () => { try { tr.close(); } catch { } });
   host = new RoomHost(code, settings || {}, (key, msg) => {
     if (key === 'self') queueMicrotask(() => onMsg(structuredClone(msg)));
     else tr.send(key, msg);
@@ -78,7 +79,7 @@ $('join').onclick = async () => {
   if (!/^[A-Z0-9]{6}$/.test(code)) { lobErr('6자리 방 코드를 입력해 주세요'); return; }
   busy(true); lobErr('방에 연결하는 중…');
   try {
-    conn = await joinRoom(NET, code, { onMsg, onClose: () => closed('방장과 연결이 끊겼어요'), onRejoin: () => conn?.send({ t: 'hello', pid, nick: me.nick, avatar: me.avatar }) });
+    conn = await joinRoom(NET, code, { onMsg, onClose: why => { closed(why === 'closed' ? '방장이 나가서 방이 닫혔어요' : '방장과 연결이 끊겼어요'); }, onRejoin: () => conn?.send({ t: 'hello', pid, nick: me.nick, avatar: me.avatar }) });
     enterGame(code);
     conn.send({ t: 'hello', pid, nick: me.nick, avatar: me.avatar });
   } catch (e) {
@@ -93,11 +94,14 @@ $('jcode').addEventListener('keydown', e => { if (e.key === 'Enter') $('join').c
 $('lobAv').onclick = () => openAv();
 
 function closed(msg) {
-  if ($('game').classList.contains('hidden')) return;
-  toast(msg);
-  $('wait').classList.remove('hidden'); $('wait').textContent = msg + ' — 나가기를 눌러 로비로 돌아가세요.';
-  $('acts').classList.add('hidden');
+  if ($('game').classList.contains('hidden')) { lobErr(msg); return; }
+  roomClosed = true;
+  if (view) { view = { ...view, players: [], hand: null, legal: null }; scene?.update(view, pid); }
+  $('acts').classList.add('hidden'); $('wait').classList.add('hidden'); $('banner').classList.add('hidden');
+  $('closedMsg').textContent = msg;
+  $('closedModal').classList.remove('hidden');
 }
+$('closedBtn').onclick = () => { location.href = location.pathname + location.search; };
 
 // ---------- game ----------
 let roomCode = '';
@@ -117,7 +121,7 @@ function onMsg(m) {
     case 'welcome': break;
     case 'reject': closed(m.reason); break;
     case 'avs': if (m.avs && typeof m.avs === 'object') { avatars = m.avs; if (view) render(); } break;
-    case 'state': sfx(view, m.v); view = m.v; running = m.running; hostPid = m.host; turnLeft = m.turnLeft; watchers = Array.isArray(m.watchers) ? m.watchers : []; stateAt = performance.now(); render(); if (!$('peopleModal').classList.contains('hidden')) renderPeople(); break;
+    case 'state': if (roomClosed) return; avLocked = !!m.locked; sfx(view, m.v); view = m.v; running = m.running; hostPid = m.host; turnLeft = m.turnLeft; watchers = Array.isArray(m.watchers) ? m.watchers : []; stateAt = performance.now(); render(); if (!$('peopleModal').classList.contains('hidden')) renderPeople(); break;
     case 'react': onReact(m); break;
     case 'board': posts = Array.isArray(m.posts) ? m.posts : []; renderBoard(); break;
     case 'lib': lib = (Array.isArray(m.lib) ? m.lib : []).map(sanitize); if (!$('avModal').classList.contains('hidden') && avTab === 'shared') renderAvPane(); break;
@@ -147,7 +151,7 @@ function updMute() { const m = isMuted(); $('muteBtn').textContent = m ? '소리
 $('muteBtn').onclick = () => { setMuted(!isMuted()); updMute(); unlock(); play('pop'); };
 
 // reactions
-const REACT_LABEL = { clap: '짝짝짝!', wave: '안녕~', taunt: '덤벼!', thumbs: '최고!', cry: '흑흑…', laugh: '하하하!' };
+const REACT_LABEL = { clap: '👏 짝짝짝!', wave: '👋 안녕~', taunt: '😤 덤벼!', thumbs: '👍 최고!', cry: '😭 흑흑…', laugh: '🤣 하하하!' };
 let bubbleT;
 function onReact(m) {
   const kind = String(m.kind), text = String(m.text || '');
@@ -426,7 +430,7 @@ $('btext').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftK
 let avTab = 'preset', draft = sanitize(me.avatar), avPrev = null;
 function openAv() {
   draft = sanitize(me.avatar);
-  $('avModal').classList.remove('hidden');
+  $('avModal').classList.remove('hidden'); avUseState();
   if (!avPrev) avPrev = new Preview($('avPrev'));
   avPrev.set(draft);
   setTab(avTab);
@@ -524,7 +528,12 @@ function editor() {
   const row = document.createElement('div'); row.className = 'row'; row.append(sv, msg); ed.append(row);
   return ed;
 }
+function avUseState() {
+  const lock = !!conn && avLocked;
+  $('avUse').disabled = lock; $('avUse').textContent = lock ? '게임 중에는 외형을 바꿀 수 없어요' : '이 외형 사용';
+}
 $('avUse').onclick = () => {
+  if (conn && avLocked) return;
   me.avatar = sanitize(draft); store.set('khold-avatar', me.avatar); lobPrev.set(me.avatar);
   conn?.send({ t: 'avatar', avatar: me.avatar });
   $('avModal').classList.add('hidden');

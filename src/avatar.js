@@ -104,6 +104,18 @@ export function drawFace(ctx, a, S = 256) {
       for (const [x, y] of E) { ctx.beginPath(); ctx.arc(x, y, 8, 0, 7); ctx.fill(); }
       glasses(false); break;
     case 'shades': glasses(true); break;
+    case 'laugh': // > <
+      ctx.lineWidth = 8;
+      for (const [x, y] of E) { const s = x < 128 ? 1 : -1; ctx.beginPath(); ctx.moveTo(x - s * 14, y - 12); ctx.lineTo(x + s * 12, y); ctx.lineTo(x - s * 14, y + 12); ctx.stroke(); }
+      break;
+    case 'wink':
+      ctx.beginPath(); ctx.ellipse(E[0][0], E[0][1], 10, 14, 0, 0, 7); ctx.fill();
+      ctx.lineWidth = 8; ctx.beginPath(); ctx.arc(E[1][0], E[1][1] + 8, 16, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+      break;
+    case 'tight': // squeezed shut, crying
+      ctx.lineWidth = 8;
+      for (const [x, y] of E) { ctx.beginPath(); ctx.moveTo(x - 16, y + 2); ctx.quadraticCurveTo(x, y - 8, x + 16, y + 2); ctx.stroke(); }
+      break;
     default:
       for (const [x, y] of E) { ctx.beginPath(); ctx.ellipse(x, y, 9, 12, 0, 0, 7); ctx.fill(); }
   }
@@ -118,8 +130,12 @@ export function drawFace(ctx, a, S = 256) {
       ctx.stroke();
     }
   }
+  if (a.tears) {
+    ctx.fillStyle = 'rgba(90,170,255,.9)';
+    for (const [x, y] of E) { ctx.beginPath(); ctx.moveTo(x - 6, y + 12); ctx.quadraticCurveTo(x - 12, y + 60, x - 4, y + 80); ctx.quadraticCurveTo(x + 6, y + 60, x + 4, y + 12); ctx.fill(); }
+  }
   if (a.blush) {
-    ctx.fillStyle = 'rgba(240,110,110,.35)';
+    ctx.fillStyle = 'rgba(240,110,110,.45)';
     for (const x of [72, 184]) { ctx.beginPath(); ctx.ellipse(x, 150, 18, 10, 0, 0, 7); ctx.fill(); }
   }
   ctx.strokeStyle = ink; ctx.fillStyle = ink; ctx.lineWidth = 7;
@@ -128,6 +144,14 @@ export function drawFace(ctx, a, S = 256) {
       ctx.fillStyle = '#7a2a2a'; ctx.beginPath(); ctx.moveTo(98, 160); ctx.quadraticCurveTo(128, 205, 158, 160); ctx.closePath(); ctx.fill();
       ctx.lineWidth = 5; ctx.stroke(); break;
     case 'flat': ctx.beginPath(); ctx.moveTo(108, 172); ctx.lineTo(148, 172); ctx.stroke(); break;
+    case 'open': // big laughing D mouth with tongue
+      ctx.fillStyle = '#6b1f24'; ctx.beginPath(); ctx.moveTo(90, 158); ctx.quadraticCurveTo(128, 222, 166, 158); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#e8737a'; ctx.beginPath(); ctx.ellipse(128, 192, 20, 10, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.fillRect(98, 158, 60, 9);
+      ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(90, 158); ctx.quadraticCurveTo(128, 222, 166, 158); ctx.closePath(); ctx.stroke(); break;
+    case 'wail':
+      ctx.fillStyle = '#6b1f24'; ctx.beginPath(); ctx.ellipse(128, 182, 22, 16, 0, Math.PI, 0); ctx.lineTo(150, 186); ctx.quadraticCurveTo(128, 176, 106, 186); ctx.closePath(); ctx.fill();
+      ctx.lineWidth = 5; ctx.stroke(); break;
     case 'frown': ctx.beginPath(); ctx.moveTo(106, 180); ctx.quadraticCurveTo(128, 160, 150, 180); ctx.stroke(); break;
     case 'smirk': ctx.beginPath(); ctx.moveTo(106, 172); ctx.quadraticCurveTo(136, 178, 154, 160); ctx.stroke(); break;
     case 'o': ctx.lineWidth = 6; ctx.beginPath(); ctx.ellipse(128, 172, 11, 14, 0, 0, 7); ctx.stroke(); break;
@@ -158,7 +182,23 @@ function faceTexture(a, onReady) {
 }
 
 // ---- 3D model: origin at seat base on floor, facing +Z ----
-const mat = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: .7, metalness: 0, ...o });
+let gradMap = null;
+function toonGrad() {
+  if (gradMap) return gradMap;
+  gradMap = new THREE.DataTexture(new Uint8Array([90, 90, 90, 255, 170, 170, 170, 255, 255, 255, 255, 255]), 3, 1, THREE.RGBAFormat);
+  gradMap.minFilter = gradMap.magFilter = THREE.NearestFilter; gradMap.needsUpdate = true;
+  return gradMap;
+}
+// cel-shaded look: flat colour bands read clearly from across the table
+const mat = (c, o = {}) => (o.metalness ? new THREE.MeshStandardMaterial({ color: c, roughness: .4, ...o }) : new THREE.MeshToonMaterial({ color: c, gradientMap: toonGrad() }));
+// inked outline (inverted hull pushed out along normals)
+const outlineMat = new THREE.MeshBasicMaterial({ color: 0x14100e, side: THREE.BackSide });
+outlineMat.onBeforeCompile = sh => { sh.vertexShader = sh.vertexShader.replace('#include <begin_vertex>', 'vec3 transformed = position + normal * 0.016;'); };
+function addOutlines(root) {
+  const list = [];
+  root.traverse(o => { if (o.isMesh && !o.userData.noOutline && o.material !== outlineMat) { o.geometry.computeBoundingSphere(); if (o.geometry.boundingSphere.radius > .035) list.push(o); } });
+  for (const o of list) { const ol = new THREE.Mesh(o.geometry, outlineMat); ol.userData.noOutline = true; ol.raycast = () => { }; o.add(ol); }
+}
 
 export function buildAvatar(a) {
   a = sanitize(a);
@@ -199,17 +239,20 @@ export function buildAvatar(a) {
     hip.rotation.x = -Math.PI / 2; knee.rotation.x = Math.PI / 2;
     rig.hips.push(hip); rig.knees.push(knee);
   }
-  // arms: shoulder -> elbow -> hand resting toward the table
-  const arm = new THREE.CapsuleGeometry(.055, .22, 6, 12), fore = new THREE.CapsuleGeometry(.05, .22, 6, 12);
+  // arms: shoulder pivot -> upper arm -> elbow pivot -> forearm -> hand (mitten + thumb)
+  const upperG = new THREE.CapsuleGeometry(.058, .2, 6, 12), foreG = new THREE.CapsuleGeometry(.052, .19, 6, 12);
   for (const sx of [-1, 1]) {
-    const sp = new THREE.Group(); sp.position.set(sx * .225, 1.0, 0); inner.add(sp); rig.arms.push(sp);
-    const A = (geo, m, x, y, z) => add(geo, m, x - sx * .225, y - 1.0, z, sp);
-    A(new THREE.SphereGeometry(.07, 16, 12), shirt, sx * .225, 1.0, 0);
-    const ua = A(arm, shirt, sx * .25, .86, .06); ua.rotation.x = .45; ua.rotation.z = sx * .08;
-    const fo = A(fore, shirt, sx * .21, .76, .27); fo.rotation.x = Math.PI / 2 - .1; fo.rotation.y = sx * -.3;
-    const cuff = A(new THREE.CylinderGeometry(.052, .052, .03, 14), a.outfit === 'suit' ? white : shirt, sx * .17, .75, .4); cuff.rotation.x = Math.PI / 2;
-    const hand = A(new THREE.SphereGeometry(.06, 14, 10), skin, sx * .155, .75, .45); hand.scale.set(1, .7, 1.2);
-    const thumb = A(new THREE.CapsuleGeometry(.016, .04, 4, 8), skin, sx * .12, .77, .45); thumb.rotation.z = sx * 1.2;
+    const sp = new THREE.Group(); sp.position.set(sx * .235, 1.0, 0); inner.add(sp);
+    add(new THREE.SphereGeometry(.075, 16, 12), shirt, 0, 0, 0, sp);
+    add(upperG, shirt, 0, -.15, 0, sp);
+    const el = new THREE.Group(); el.position.y = -.3; sp.add(el);
+    add(foreG, shirt, 0, -.13, 0, el);
+    add(new THREE.CylinderGeometry(.056, .056, .035, 14), a.outfit === 'suit' ? white : shirt, 0, -.25, 0, el);
+    const hand = new THREE.Group(); hand.position.y = -.31; el.add(hand);
+    const palm = add(new THREE.SphereGeometry(.068, 16, 12), skin, 0, -.02, 0, hand); palm.scale.set(.85, 1.1, .7);
+    const thumb = add(new THREE.CapsuleGeometry(.022, .05, 4, 8), skin, -sx * .055, .005, .03, hand); thumb.rotation.z = -sx * .5;
+    sp.rotation.set(-.55, 0, sx * .1); el.rotation.x = -1.0;
+    rig.arms.push({ sp, el, hand, thumb, sx });
   }
   const neck = add(new THREE.CylinderGeometry(.06, .068, .1, 14), skin, 0, 1.15, 0);
   // accessory
@@ -226,16 +269,26 @@ export function buildAvatar(a) {
     const s = add(new THREE.TorusGeometry(.12, .011, 8, 32), mat('#f5c542', { metalness: .9, roughness: .25 }), 0, 1.03, .06); s.rotation.x = Math.PI / 2 - .55;
   }
   // head group (rotates with look)
-  const head = new THREE.Group(); head.position.y = 1.36; inner.add(head); g.userData.head = head;
+  const head = new THREE.Group(); head.position.y = 1.4; head.scale.setScalar(1.18); inner.add(head); g.userData.head = head;
   const R = .19, sq = a.head === 'square';
-  const faces = {}, faceOf = mood => faces[mood] ||= faceTexture(mood === 'happy' ? { ...a, eyes: a.eyes === 'shades' ? 'shades' : 'happy', mouth: 'grin', blush: true } : mood === 'sad' ? { ...a, eyes: a.eyes === 'shades' || a.eyes === 'glasses' ? a.eyes : 'sleepy', brows: 'worried', mouth: 'frown' } : a);
-  const fmat = new THREE.MeshStandardMaterial({ map: faceOf('base'), transparent: true, roughness: .7, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+  const keepEyes = e => (a.eyes === 'shades' ? 'shades' : e);
+  const MOODS = {
+    happy: { eyes: keepEyes('happy'), mouth: 'grin', blush: true, brows: 'normal' },
+    sad: { eyes: keepEyes('sleepy'), brows: 'worried', mouth: 'frown' },
+    laugh: { eyes: keepEyes('laugh'), mouth: 'open', blush: true, brows: 'normal' },
+    cry: { eyes: keepEyes('tight'), brows: 'worried', mouth: 'wail', tears: true },
+    wink: { eyes: keepEyes('wink'), mouth: 'grin', brows: 'normal' },
+    taunt: { eyes: keepEyes('dot'), brows: 'angry', mouth: 'smirk' },
+    shock: { eyes: keepEyes('big'), brows: 'worried', mouth: 'o' },
+  };
+  const faces = {}, faceOf = mood => faces[mood] ||= faceTexture(MOODS[mood] ? { ...a, ...MOODS[mood] } : a);
+  const fmat = new THREE.MeshToonMaterial({ map: faceOf('base'), gradientMap: toonGrad(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
   if (sq) {
     add(new RoundedBox(.34, .36, .32, .07), skin, 0, 0, 0, head);
-    add(new THREE.PlaneGeometry(.36, .36), fmat, 0, -.01, .162, head);
+    add(new THREE.PlaneGeometry(.36, .36), fmat, 0, -.01, .162, head).userData.noOutline = true;
   } else {
     const hm = add(new THREE.SphereGeometry(R, 40, 30), skin, 0, 0, 0, head); hm.scale.set(1, 1.04, .98);
-    const face = add(new THREE.SphereGeometry(R * 1.005, 40, 20, Math.PI / 2 - .95, 1.9, Math.PI / 2 - .85, 1.7), fmat, 0, 0, 0, head); face.scale.copy(hm.scale);
+    const face = add(new THREE.SphereGeometry(R * 1.005, 40, 20, Math.PI / 2 - .95, 1.9, Math.PI / 2 - .85, 1.7), fmat, 0, 0, 0, head); face.scale.copy(hm.scale); face.userData.noOutline = true;
   }
   const fz = sq ? .165 : R * .98;
   if (!a.faceImg) { const nose = add(new THREE.SphereGeometry(.024, 12, 10), skin, 0, -.02, fz, head); nose.scale.set(1, .8, .9); }
@@ -253,7 +306,7 @@ export function buildAvatar(a) {
     cap(1.08, .5, -.18); bangs();
     if (a.hair === 'long') {
       const back = add(new THREE.CylinderGeometry(.18, .21, .38, 24, 1, true, Math.PI * .55, Math.PI * .9), hairM, 0, -.14, -.01, head);
-      back.material = hairM.clone(); back.material.side = THREE.DoubleSide;
+      back.material = hairM.clone(); back.material.side = THREE.DoubleSide; back.userData.noOutline = true;
       for (const sx of [-1, 1]) { const lock = add(new THREE.CapsuleGeometry(.045, .22, 6, 10), hairM, sx * .16, -.13, .04, head); lock.rotation.z = sx * .08; }
     } else {
       add(new THREE.SphereGeometry(.05, 12, 10), hairM, 0, .06, -.18, head);
@@ -285,13 +338,14 @@ export function buildAvatar(a) {
     add(new THREE.CylinderGeometry(.162, .162, .045, 32), mat('#8e1b1b'), 0, top + .02, 0, head);
   } else if (a.hat === 'crown') {
     const gold = mat(a.hatColor, { metalness: .85, roughness: .25 });
-    const ring = add(new THREE.CylinderGeometry(.15, .14, .07, 28, 1, true), gold, 0, top - .01, 0, head); ring.material.side = THREE.DoubleSide;
+    const ring = add(new THREE.CylinderGeometry(.15, .14, .07, 28, 1, true), gold, 0, top - .01, 0, head); ring.material.side = THREE.DoubleSide; ring.userData.noOutline = true;
     for (let i = 0; i < 6; i++) { const an = i / 6 * Math.PI * 2; add(new THREE.ConeGeometry(.03, .08, 6), gold, Math.cos(an) * .15, top + .06, Math.sin(an) * .15, head); add(new THREE.SphereGeometry(.014, 8, 6), mat('#e0245e', { roughness: .2 }), Math.cos(an) * .155, top - .01, Math.sin(an) * .155, head); }
   } else if (a.hat === 'party') {
     const c = add(new THREE.ConeGeometry(.1, .28, 24), hatM, .02, top + .12, 0, head); c.rotation.z = -.15;
     add(new THREE.SphereGeometry(.03, 10, 8), mat('#fff'), .045, top + .27, 0, head);
   }
   g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  addOutlines(g);
   rig.mood = 'base';
   rig.setMood = mood => { if (a.faceImg || rig.mood === mood) return; rig.mood = mood; fmat.map = faceOf(mood); fmat.needsUpdate = true; };
   g.userData.rig = rig;

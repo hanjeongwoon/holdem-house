@@ -1,0 +1,16 @@
+import { chromium } from 'playwright-core';
+const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] });
+const errs=[]; const URL='http://localhost:8124/?broker=ws://localhost:8888';
+const mk = async (n) => { const ctx = await b.newContext({ viewport: { width: 900, height: 600 } }); const p = await ctx.newPage(); p.on('pageerror', e => errs.push(n+': '+e.stack)); await p.goto(URL); return p; };
+const enter = p => p.waitForFunction(() => !document.getElementById('game').classList.contains('hidden'), null, {timeout:60000});
+const h = await mk('h'); await h.fill('#nick','한스'); await h.click('#create'); await enter(h);
+const code = await h.textContent('#roomCode');
+const p = await mk('p'); await p.fill('#nick','철수'); await p.fill('#jcode', code); await p.click('#join'); await enter(p);
+await h.waitForTimeout(800); await h.click('#hostStart'); await h.waitForTimeout(800);
+await p.click('#avBtn'); await p.waitForTimeout(300);
+console.log('avUse:', await p.textContent('#avUse'), await p.isDisabled('#avUse'));
+await p.click('#avClose');
+await h.close({ runBeforeUnload: true });
+await p.waitForTimeout(2500);
+console.log('closed modal visible:', await p.isVisible('#closedModal'), await p.textContent('#closedMsg'));
+console.log(errs.join('\n')||'ok'); await b.close();

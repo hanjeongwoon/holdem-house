@@ -35,7 +35,7 @@ export class RoomHost {
     let turnLeft = 0;
     if (h && h.toAct >= 0) { const p = P.playerAt(this.t, h.toAct); turnLeft = (p && p.connected ? this.t.settings.turnSeconds : 2) * 1000 - (Date.now() - h.turnStarted); }
     const watchers = [...this.watchers.entries()].sort((a, b) => a[1].joined - b[1].joined).map(([id, w]) => ({ id, nick: w.nick }));
-    this.each((k, pid) => this.send(k, { t: 'state', v: P.viewFor(this.t, pid), running: this.running, host: this.hostPid, turnLeft, watchers }));
+    this.each((k, pid) => this.send(k, { t: 'state', v: P.viewFor(this.t, pid), running: this.running, locked: !!this.started, host: this.hostPid, turnLeft, watchers }));
   }
   pushAvatars(key) {
     const avs = Object.fromEntries(Object.values(this.t.players).map(p => [p.id, p.avatar]));
@@ -112,7 +112,8 @@ export class RoomHost {
         this.toast(`${a.by} 님이 새 외형 "${a.name}"을(를) 공유했어요`);
         break;
       }
-      case 'avatar': if (p) { p.avatar = sanitize(m.avatar); this.pushAvatars(); this.pushState(); } break;
+      case 'avatar': if (this.started) { this.send(key, { t: 'toast', text: '게임이 시작된 뒤에는 외형을 바꿀 수 없어요' }); return; }
+        if (p) { p.avatar = sanitize(m.avatar); this.pushAvatars(); this.pushState(); } break;
       case 'look': this.looks[pid] = [+m.y || 0, +m.p || 0]; this.lookDirty = true; break;
       case 'rebuy':
         if (p && p.chips === 0 && !(this.t.hand && this.t.hand.stage !== 'showdown' && this.t.hand.seats[p.seat])) {
@@ -164,7 +165,7 @@ export class RoomHost {
       }
       case 'start':
         if (pid !== this.hostPid) return;
-        this.running = true; this.maybeNext(true); this.pushState(); break;
+        this.running = true; this.started = true; this.maybeNext(true); this.pushState(); break;
       case 'pause': if (pid === this.hostPid) { this.running = false; this.pushState(); } break;
       case 'settings':
         if (pid !== this.hostPid) return;

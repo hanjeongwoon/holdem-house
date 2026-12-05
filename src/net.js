@@ -59,7 +59,10 @@ function serial() { let p = Promise.resolve(); return fn => (p = p.then(fn, fn))
 // Host: listens for clients. h = {onMsg(key,msg), onOpen(key), onClose(key)}
 export function hostRoom(mode, code, h) {
   if (mode === 'local') return localHost(code, h);
-  return roomSecret(code).then(({ key: K, room }) => new Promise((resolve, reject) => {
+  return roomSecret(code).then(async ({ key: K, room }) => {
+    // pre-sealed "room closed" notice: sent on leave, and by the broker as last will if the host drops
+    const closedMsg = await seal(K, { sys: 'closed' }), allTopic = NS + room + '/all';
+    return new Promise((resolve, reject) => {
     const hostTopic = NS + room + '/h', cTopic = k => NS + room + '/c/' + k;
     const outQ = serial(), inQ = serial();
     const pub = (c, topic, obj) => outQ(async () => c.publish(topic, await seal(K, obj)));
@@ -70,7 +73,7 @@ export function hostRoom(mode, code, h) {
       send(key, msg) { const x = clients.get(key); if (x) pub(x.c, cTopic(key), msg); },
       kick(key) { this.send(key, { sys: 'kick' }); },
       close() {
-        for (const k of clients.keys()) this.send(k, { sys: 'kick' });
+        brokers.forEach(b => { try { b.publish(allTopic, closedMsg); } catch { } });
         clearInterval(iv); setTimeout(() => brokers.forEach(b => b.end(true)), 300);
       },
     };
@@ -81,7 +84,7 @@ export function hostRoom(mode, code, h) {
         else pub(x.c, cTopic(k), { sys: 'hb' });
       }
     }, HB);
-    BROKERS.forEach(url => connectBroker(url).then(c => {
+    BROKERS.forEach(url => connectBroker(url, { will: { topic: allTopic, payload: closedMsg, qos: 0 } }).then(c => {
       brokers.push(c);
       c.subscribe(hostTopic);
       c.on('message', (topic, payload) => inQ(async () => {
@@ -104,22 +107,29 @@ export function hostRoom(mode, code, h) {
       }));
       if (!resolved) { resolved = true; resolve(api); }
     }).catch(() => { if (++failures === BROKERS.length && !resolved) reject(new Error('중계 서버에 연결할 수 없어요')); }));
-  }));
+    });
+  });
 }
 
 // Client
 export function joinRoom(mode, code, h) {
   if (mode === 'local') return localJoin(code, h);
   const me = 'c' + Math.random().toString(36).slice(2, 11);
-  let K, hostTopic, myTopic, will;
+  let K, hostTopic, myTopic, allTopic, will;
   const outQ = serial(), inQ = serial();
   const send = (c, obj) => outQ(async () => c.publish(hostTopic, await seal(K, obj)));
   const tryBroker = url => new Promise((resolve, reject) => {
     connectBroker(url, { will: { topic: hostTopic, payload: will, qos: 0 } }).then(c => {
       let ok = false, lastHost = Date.now(), ping;
       const t = setTimeout(() => { if (!ok) { c.end(true); reject(new Error('not-found')); } }, 5000);
+      c.subscribe(allTopic);
       c.subscribe(myTopic, () => send(c, { from: me, sys: 'open' }));
       c.on('message', (topic, payload) => inQ(async () => {
+        if (topic === allTopic) {
+          const m = await open_(K, payload);
+          if (m?.sys === 'closed' && ok) { clearInterval(ping); h.onClose?.('closed'); }
+          return;
+        }
         if (topic !== myTopic) return;
         const m = await open_(K, payload); if (!m) return;
         lastHost = Date.now();
@@ -129,7 +139,7 @@ export function joinRoom(mode, code, h) {
           ok = true; clearTimeout(t);
           ping = setInterval(() => {
             const quiet = Date.now() - lastHost;
-            if (quiet > 90000) { clearInterval(ping); h.onClose?.(); return; }
+            if (quiet > 40000) { clearInterval(ping); h.onClose?.('timeout'); return; }
             send(c, quiet > 12000 ? { from: me, sys: 'open' } : { from: me, sys: 'ping' });
           }, HB);
           addEventListener('pagehide', () => c.publish(hostTopic, will));
@@ -144,12 +154,12 @@ export function joinRoom(mode, code, h) {
         h.onMsg(m);
       }));
       // after a dropped connection, re-announce so the host keeps us
-      c.on('connect', () => { if (ok) { c.subscribe(myTopic); send(c, { from: me, sys: 'open' }); } });
+      c.on('connect', () => { if (ok) { c.subscribe(allTopic); c.subscribe(myTopic); send(c, { from: me, sys: 'open' }); } });
     }).catch(reject);
   });
   return (async () => {
     const sec = await roomSecret(code);
-    K = sec.key; hostTopic = NS + sec.room + '/h'; myTopic = NS + sec.room + '/c/' + me;
+    K = sec.key; hostTopic = NS + sec.room + '/h'; myTopic = NS + sec.room + '/c/' + me; allTopic = NS + sec.room + '/all';
     will = await seal(K, { from: me, sys: 'bye' });
     let last;
     for (const url of BROKERS) {
@@ -198,7 +208,7 @@ function localJoin(code, h) {
         resolve({ send(m) { ch.postMessage({ from: me, to: 'host', msg: m }); }, close() { clearInterval(ping); ch.postMessage({ from: me, to: 'host', sys: 'bye' }); ch.close(); } });
         return;
       }
-      if (sys === 'kick') { clearInterval(ping); h.onClose?.(); return; }
+      if (sys === 'kick') { clearInterval(ping); h.onClose?.('closed'); return; }
       if (msg) h.onMsg(msg);
     };
     ch.postMessage({ from: me, to: 'host', sys: 'open' });
