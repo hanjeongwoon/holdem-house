@@ -1,8 +1,9 @@
 // First-person 3D poker room
 import * as THREE from 'three';
 import { buildAvatar, avatarKey } from './avatar.js';
+import { poseFor } from './poses.js';
 
-const TABLE_Y = .76, FELT_R = 1.22, SEAT_R = 1.86, EYE_Y = 1.34, MAX = 6;
+const TABLE_Y = .76, FELT_R = 1.22, SEAT_R = 1.86, AV_R = 1.64, EYE_Y = 1.36, MAX = 6;
 const SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' };
 const RANK = r => r === 'T' ? '10' : r;
 
@@ -186,7 +187,7 @@ export class PokerScene {
 
   placeChairs() {
     for (let i = 0; i < MAX; i++) {
-      const c = this.chairs[i]; c.position.copy(this.polar(i, SEAT_R + .05)); c.userData.base = c.position.clone(); this.faceCenter(c, i);
+      const c = this.chairs[i]; c.position.copy(this.polar(i, AV_R + .12)); c.userData.base = c.position.clone(); this.faceCenter(c, i);
       c.visible = i !== this.mySeat;
     }
   }
@@ -210,11 +211,11 @@ export class PokerScene {
       const so = this.seatObjs[seat];
       const p = players.find(x => x.seat === seat);
       // avatar
-      const key = p && seat !== mySeat ? avatarKey(p.avatar) : '';
+      const key = p ? avatarKey(p.avatar) + (seat === mySeat ? '#me' : '') : '';
       if (key !== so.key) {
         if (so.avatar) so.g.remove(so.avatar);
         so.avatar = null; so.key = key;
-        if (key) { so.avatar = buildAvatar(p.avatar); so.avatar.position.copy(this.polar(seat, SEAT_R)); so.base = so.avatar.position.clone(); this.faceCenter(so.avatar, seat); so.avatar.userData.pid = p.id; so.g.add(so.avatar); }
+        if (key) { so.avatar = buildAvatar(p.avatar, { self: seat === mySeat }); so.avatar.position.copy(this.polar(seat, AV_R)); so.base = so.avatar.position.clone(); this.faceCenter(so.avatar, seat); so.avatar.userData.pid = p.id; so.g.add(so.avatar); }
       }
       if (so.avatar && p) so.avatar.userData.pid = p.id;
       // animation targets: all-in -> stand up; hand result -> emotion
@@ -408,7 +409,7 @@ export class PokerScene {
     };
     this.vmParts = { thumb: hand(-1, true), waveR: hand(-1, false), clapL: hand(1, false), clapR: hand(-1, false) };
   }
-  selfReact(kind) { this.selfR = { kind, t0: this.clock.elapsedTime }; }
+  selfReact(kind) { this.selfR = { kind, t0: this.clock.elapsedTime }; const so = this.seatObjs[this.mySeat]; if (so) so.react = { kind, t0: this.clock.elapsedTime }; }
   setHi(cards) { this.hi = cards || []; }
   setZoom(v) { this.zoomT = v ? 1 : 0; }
 
@@ -421,7 +422,7 @@ export class PokerScene {
     this.myStand = lerp(this.myStand || 0, mine?.standT || 0, k(mine?.standT ? 7 : 3));
     this.zoom = lerp(this.zoom || 0, this.zoomT || 0, k(6));
     if (this.mySeat >= 0) {
-      let y = EYE_Y + this.myStand * .36, z = SEAT_R + .02 + this.myStand * .2, pitch = -.26 - this.pitch, yaw = -this.yaw;
+      let y = EYE_Y + this.myStand * .3, z = AV_R + .02 + this.myStand * .12, pitch = -.26 - this.pitch, yaw = -this.yaw;
       const e = mine?.emote;
       if (e) {
         const tau = t - e.t0, env = Math.min(1, tau * 3);
@@ -453,90 +454,22 @@ export class PokerScene {
       const chair = this.chairs[i];
       const a = so.avatar;
       if (!a) { if (chair.userData.base) { chair.position.copy(chair.userData.base); chair.rotation.x = 0; } return; }
-      const R = a.userData.rig, head = a.userData.head, l = this.looks[a.userData.pid];
-      const e = so.emote, tau = e ? t - e.t0 : 0, env = e ? Math.min(1, tau * 3) : 0, I = e ? e.i : 0;
-      const win = e && e.type === 'win', lose = e && e.type === 'lose';
+      const R = a.userData.rig, l = i === this.mySeat ? [this.yaw, this.pitch] : this.looks[a.userData.pid];
+      const e = so.emote, tau = e ? t - e.t0 : 0;
+      const win = e && e.type === 'win';
       // standing: all-in, or a big celebration
-      const standT = Math.max(so.standT || 0, win && I > .6 ? 1 : 0);
+      const standT = Math.max(so.standT || 0, win && e.i > .6 ? 1 : 0);
       so.st = lerp(so.st || 0, standT, k(standT > (so.st || 0) ? 7 : 2.5));
       const st = so.st;
       // the kick: chair shoots back and tips mid-motion
       const back = new THREE.Vector3().copy(so.base).setY(0).normalize();
       if (chair.userData.base) { chair.position.copy(chair.userData.base).addScaledVector(back, st * .42); chair.rotation.x = -Math.sin(Math.min(1, st) * Math.PI) * .35 - st * .05; }
-      a.position.copy(so.base).addScaledVector(back, st * .16);
-      let upY = .52 + st * .36, upX = st * .12, headX = 0, headY = 0, headZ = 0;
-      let mood = 'base';
-      // arm targets per side: x = shoulder swing (neg = forward/up), z = outward, e = elbow bend (neg = bend forward)
-      const REST = { x: -.55, z: .1, e: -1.0 };
-      const P = (x, z, e, th = 1) => ({ x, z, e, th });
-      let L = st > .3 ? P(-1.05, .15, -.45) : REST, Rr = L;
-      if (win) {
-        mood = I > .7 ? 'laugh' : 'happy';
-        const f = 6 + 6 * I, pump = Math.sin(tau * f);
-        if (I < .4) { Rr = P(-1.7, .25, -1.9 + pump * .35); }                        // small fist pump
-        else { L = Rr = P(-2.85, .5, -.35 + pump * .35); }                           // both arms up, V
-        upY += Math.abs(Math.sin(tau * f * .6)) * .09 * I * env;
-        upX -= .15 * I * env;
-        headX = -.3 * I * env; headZ = Math.sin(tau * 5) * .15 * I * env;
-      } else if (lose) {
-        mood = I > .65 ? 'cry' : 'sad';
-        upX += (.15 + .35 * I) * env;
-        headX = (.3 + .35 * I) * env;
-        if (I > .5) headY = Math.sin(tau * 3.2) * .4 * (I - .3) * env;
-        if (I > .65) { L = Rr = P(-2.75, -.3, -2.05); }                               // hands on head
-        else if (I > .35) { Rr = P(-1.95, -.5, -2.15); }                              // face-palm
-        else { upY -= Math.max(0, Math.sin(tau * 1.5)) * .03; L = Rr = P(.05, .05, -.2); } // sigh, arms hang
-      }
+      a.position.copy(so.base).addScaledVector(back, st * .08);
+      if (!R) return;
       const rc = so.react, rt = rc ? t - rc.t0 : 9;
-      let thumbsUp = false;
-      if (rt < 3.2) {
-        const sw = Math.sin(rt * 9);
-        switch (rc.kind) {
-          case 'clap': { const c = Math.sin(rt * 16); L = Rr = P(-1.45, -.15 - c * .22, -.95); mood = 'happy'; break; }
-          case 'wave': Rr = P(-2.8, .55 + sw * .4, -.45); mood = 'wink'; headZ = .15; break;
-          case 'taunt': Rr = P(-1.5, .05, -.2 - (sw + 1) * .9); L = P(-.1, .75, -1.7); upX -= .14; headX -= .25; headZ = .12; mood = 'taunt'; break;
-          case 'thumbs': Rr = P(-2.0, .2, -.55); thumbsUp = true; mood = 'wink'; headZ = -.12; break;
-          case 'cry': L = Rr = P(-1.85, -.5, -2.25); mood = 'cry'; headX += .35; upY += Math.sin(rt * 22) * .008; break;
-          case 'laugh': L = Rr = P(-.45, -.2, -1.95); upX -= .22; headX -= .4; upY += Math.abs(Math.sin(rt * 14)) * .04; mood = 'laugh'; break;
-        }
-      }
-      R.setMood(mood);
-      R.up.position.y = lerp(R.up.position.y, upY + Math.sin(t * 1.4 + i * 1.7) * .006, k(12));
-      R.up.rotation.x = lerp(R.up.rotation.x, upX, k(8));
-      R.hips.forEach(h => { h.rotation.x = -Math.PI / 2 * (1 - st); });
-      R.knees.forEach(n => { n.rotation.x = Math.PI / 2 * (1 - st); });
-      R.arms.forEach(ar => {
-        const T = ar.sx < 0 ? L : Rr;
-        ar.sp.rotation.x = lerp(ar.sp.rotation.x, T.x, k(10));
-        ar.sp.rotation.z = lerp(ar.sp.rotation.z, T.z * ar.sx, k(10));
-        ar.el.rotation.x = lerp(ar.el.rotation.x, T.e, k(10));
-        const th = lerp(ar.thumb.scale.y, T.th, k(10)); ar.thumb.scale.set(1, th, 1);
-        const showTU = thumbsUp && ar.sx > 0;
-        ar.tu.visible = showTU; ar.palm.visible = ar.thumb.visible = !showTU;
-        if (showTU) {   // keep the fist upright and facing the table, whatever the arm does
-          a.updateMatrixWorld(true);
-          const hq = ar.hand.getWorldQuaternion(new THREE.Quaternion()), aq = a.getWorldQuaternion(new THREE.Quaternion());
-          ar.tu.quaternion.copy(hq.invert().multiply(aq));
-        }
-      });
-      const ty = (l ? -l[0] : Math.sin(t * .4 + i) * .25) * (e ? 1 - env * .7 : 1) + headY, tp = l ? -l[1] : 0;
-      head.rotation.y = lerp(head.rotation.y, ty, k(8));
-      head.rotation.x = lerp(head.rotation.x, -tp * .9 + headX, k(8));
-      head.rotation.z = lerp(head.rotation.z, headZ, k(8));
+      R.apply(poseFor({ st: standT > .5 ? 1 : 0, e, tau, rc: rc?.kind, rt, look: l, t, seed: i * 1.7, self: i === this.mySeat }), dt);
     });
-    // my own hands in view while I react
-    const sr = this.selfR, srt = sr ? t - sr.t0 : 9, P = this.vmParts;
-    const on = srt < 3 && ['thumbs', 'wave', 'clap'].includes(sr?.kind) && this.mySeat >= 0;
-    this.vm.visible = on;
-    if (on) {
-      const rise = Math.min(1, srt * 5) * Math.min(1, (3 - srt) * 4), dy = (1 - rise) * -.4;
-      Object.values(P).forEach(o => o.visible = false);
-      if (sr.kind === 'thumbs') { const o = P.thumb; o.visible = true; o.position.set(.16, -.16 + dy, -.48); o.rotation.set(.1, 2.4, .05); }
-      else if (sr.kind === 'wave') { const o = P.waveR; o.visible = true; o.position.set(.22, -.12 + dy, -.55); o.rotation.set(0, 0, Math.sin(srt * 10) * .35); }
-      else { const c = Math.abs(Math.sin(srt * 8)) * .09; P.clapL.visible = P.clapR.visible = true;
-        P.clapL.position.set(-.04 - c * .5, -.17 + dy, -.55); P.clapL.rotation.set(0, Math.PI / 2 - .2, 0);
-        P.clapR.position.set(.04 + c * .5, -.17 + dy, -.55); P.clapR.rotation.set(0, -Math.PI / 2 + .2, 0); }
-    }
+    this.vm.visible = false;
     this.turnRing.scale.setScalar(1 + Math.sin(t * 5) * .05);
     this.r.render(this.scene, this.cam);
   }

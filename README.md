@@ -18,3 +18,7 @@ node test/sim.mjs     # 게임 로직 시뮬레이션
 ```
 
 `?net=local` 을 붙이면 같은 브라우저의 탭끼리 통신(테스트용)합니다. `?broker=ws://localhost:8888` 로 중계 서버를 바꿀 수 있습니다.
+
+## 캐릭터 모델
+
+사람 모델은 Quaternius의 "Universal Base Characters"(CC0, 퍼블릭 도메인)를 웹용으로 압축해 `models/`에 두었고, 빌드할 때 `index.html` 안에 함께 들어갑니다. 옷·머리·모자·안경은 코드로 몸에 맞춰 만들고, 앉기·일어서기·리액션 동작은 뼈대를 직접 움직여 만듭니다 (`src/human.js`, `src/poses.js`).

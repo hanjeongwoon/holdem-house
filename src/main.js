@@ -1,7 +1,7 @@
 import { hostRoom, joinRoom, makeCode } from './net.js';
 import { RoomHost } from './host.js';
 import { PokerScene } from './scene.js';
-import { PRESETS, OPTS, SKINS, COLORS, sanitize, randomAvatar, Preview, faceIcon } from './avatar.js';
+import { PRESETS, OPTS, SKINS, COLORS, sanitize, randomAvatar, Preview, faceIcon, humansReady } from './avatar.js';
 import { bestHand } from './poker.js';
 import { unlock, play, isMuted, setMuted } from './sound.js';
 addEventListener('pointerdown', unlock); addEventListener('keydown', unlock);
@@ -396,6 +396,7 @@ function toggleBoard(open) {
 $('boardBtn').onclick = () => toggleBoard();
 $('boardClose').onclick = () => toggleBoard(false);
 const iconCache = new Map();
+humansReady.then(() => { iconCache.clear(); if (posts.length) renderBoard(); if (!$('avModal').classList.contains('hidden')) renderAvPane(); });
 const icon = a => { const k = JSON.stringify(a); if (!iconCache.has(k)) iconCache.set(k, faceIcon(a || {}, 72)); return iconCache.get(k); };
 function renderBoard() {
   const box = $('posts');
@@ -504,26 +505,8 @@ function editor() {
     cp.oninput = () => setDraft({ ...draft, [key]: cp.value }); o.append(cp);
     field(label, o);
   };
-  sw('skin', '피부색', SKINS); opt('head', '얼굴형'); opt('hair', '머리'); sw('hairColor', '머리색', COLORS);
-  opt('brows', '눈썹'); opt('eyes', '눈'); opt('mouth', '입'); opt('hat', '모자'); sw('hatColor', '모자색', COLORS); opt('outfit', '옷'); sw('top', '옷 색', COLORS); opt('acc', '액세서리');
-  const bl = document.createElement('div'); bl.className = 'opt';
-  [['볼터치 켜기', true], ['볼터치 끄기', false]].forEach(([t, v]) => { const b = document.createElement('button'); b.textContent = t; b.setAttribute('aria-pressed', draft.blush === v); b.onclick = () => { setDraft({ ...draft, blush: v }); bl.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); }; bl.append(b); });
-  field('볼터치', bl);
-  // photo face
-  const ph = document.createElement('div'); ph.className = 'row';
-  const fi = document.createElement('input'); fi.type = 'file'; fi.accept = 'image/*';
-  const clr = document.createElement('button'); clr.className = 'ghost'; clr.textContent = '사진 얼굴 지우기'; clr.style.flex = '0 0 auto';
-  clr.onclick = () => setDraft({ ...draft, faceImg: '' });
-  fi.onchange = () => {
-    const f = fi.files[0]; if (!f) return;
-    const im = new Image(); im.onload = () => {
-      const c = document.createElement('canvas'); c.width = 160; c.height = 180;
-      const s = Math.max(160 / im.width, 180 / im.height);
-      c.getContext('2d').drawImage(im, 80 - im.width * s / 2, 90 - im.height * s / 2, im.width * s, im.height * s);
-      setDraft({ ...draft, faceImg: c.toDataURL('image/jpeg', .8) }); URL.revokeObjectURL(im.src);
-    }; im.src = URL.createObjectURL(f);
-  };
-  ph.append(fi, clr); field('사진으로 얼굴 꾸미기 (선택)', ph);
+  opt('body', '체형'); sw('skin', '피부색', SKINS); opt('hair', '머리'); sw('hairColor', '머리색', COLORS);
+  opt('facial', '수염'); opt('eyewear', '안경'); opt('hat', '모자'); sw('hatColor', '모자색', COLORS); opt('outfit', '옷'); sw('top', '옷 색', COLORS); opt('acc', '액세서리');
   const sv = document.createElement('button'); sv.className = 'green'; sv.textContent = '내 외형에 저장';
   const msg = document.createElement('span'); msg.className = 'note';
   sv.onclick = () => { const a = sanitize({ ...draft, id: 'm-' + Date.now(), name: draft.name || `내 외형 ${myAvatars.length + 1}` }); myAvatars.push(a); saveMine(); draft = a; msg.textContent = '저장했어요'; };
