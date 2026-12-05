@@ -10,6 +10,9 @@ export class RoomHost {
     this.sendRaw = transportSend; // (key,msg)
     this.t = P.createTable(settings);
     this.keys = new Map();   // key -> pid
+    this.watchers = new Map(); // pid -> {nick, avatar, chips, joined}
+    this.banned = new Map();   // pid -> until
+    this.lastReact = {};
     this.running = false;
     this.looks = {};
     const saved = this.load();
@@ -31,7 +34,8 @@ export class RoomHost {
     const h = this.t.hand;
     let turnLeft = 0;
     if (h && h.toAct >= 0) { const p = P.playerAt(this.t, h.toAct); turnLeft = (p && p.connected ? this.t.settings.turnSeconds : 2) * 1000 - (Date.now() - h.turnStarted); }
-    this.each((k, pid) => this.send(k, { t: 'state', v: P.viewFor(this.t, pid), running: this.running, host: this.hostPid, turnLeft }));
+    const watchers = [...this.watchers.entries()].sort((a, b) => a[1].joined - b[1].joined).map(([id, w]) => ({ id, nick: w.nick }));
+    this.each((k, pid) => this.send(k, { t: 'state', v: P.viewFor(this.t, pid), running: this.running, host: this.hostPid, turnLeft, watchers }));
   }
   pushAvatars(key) {
     const avs = Object.fromEntries(Object.values(this.t.players).map(p => [p.id, p.avatar]));
@@ -44,16 +48,34 @@ export class RoomHost {
     const pid = this.keys.get(key);
     this.keys.delete(key);
     if (!pid) return;
+    if (this.watchers.has(pid) && ![...this.keys.values()].includes(pid)) { this.watchers.delete(pid); this.pushState(); return; }
     const p = this.t.players[pid];
     if (p && ![...this.keys.values()].includes(pid)) {
       p.connected = false;
       this.toast(`${p.nick} 님이 나갔습니다`);
       const h = this.t.hand;
-      if (!h || h.stage === 'showdown' || !h.seats[p.seat]) this.removeIfGone(pid);
+      if (!h || h.stage === 'showdown' || !h.seats[p.seat]) { this.removeIfGone(pid); if (!h || h.stage === 'showdown') this.seatWatchers(); }
       else if (h.toAct === p.seat) this.doAct(p.seat, { type: 'fold' });
     }
     delete this.looks[pid];
     this.pushState();
+  }
+  toWatcher(pid) {
+    const p = this.t.players[pid]; if (!p) return;
+    delete this.t.players[pid];
+    this.watchers.set(pid, { nick: p.nick, avatar: p.avatar, chips: p.chips, joined: Date.now(), parked: true });
+    this.toast(`${p.nick} 님이 관전으로 바꿨어요`);
+  }
+  seatWatchers(only) {
+    const queue = [...this.watchers.entries()].filter(([id, w]) => only ? id === only : !w.parked).sort((a, b) => a[1].joined - b[1].joined);
+    for (const [id, w] of queue) {
+      const seat = P.freeSeat(this.t); if (seat < 0) break;
+      if (![...this.keys.values()].includes(id)) { this.watchers.delete(id); continue; }
+      this.watchers.delete(id);
+      this.t.players[id] = { id, nick: w.nick, avatar: w.avatar, seat, chips: w.chips > 0 ? w.chips : this.t.settings.startChips, connected: true, sitOut: false };
+      this.toast(`${w.nick} 님이 ${seat + 1}번 자리에 앉았어요`);
+    }
+    this.pushAvatars();
   }
   removeIfGone(pid) {
     const p = this.t.players[pid];
@@ -66,11 +88,13 @@ export class RoomHost {
     if (m.t === 'hello') return this.hello(key, m);
     if (!pid) return;
     const p = this.t.players[pid];
+    const me = p || this.watchers.get(pid);
+    const inHand = p && this.t.hand && this.t.hand.stage !== 'showdown' && this.t.hand.seats[p.seat];
     switch (m.t) {
       case 'act': if (p) this.doAct(p.seat, { type: String(m.type), amount: +m.amount }); break;
       case 'post': {
         const text = clean(m.text, 400); if (!text) return;
-        this.posts.push({ id: Math.random().toString(36).slice(2, 10), pid, nick: p?.nick || '?', avatar: p ? { ...p.avatar, faceImg: '' } : null, text, ts: Date.now() });
+        this.posts.push({ id: Math.random().toString(36).slice(2, 10), pid, nick: me?.nick || '?', avatar: me ? { ...me.avatar, faceImg: '' } : null, text, ts: Date.now() });
         if (this.posts.length > 200) this.posts.shift();
         this.save(); this.broadcast({ t: 'board', posts: this.posts }); break;
       }
@@ -81,7 +105,7 @@ export class RoomHost {
       }
       case 'share': {
         const a = sanitize(m.avatar);
-        a.by = p?.nick || ''; a.id = 's-' + Math.random().toString(36).slice(2, 9);
+        a.by = me?.nick || ''; a.id = 's-' + Math.random().toString(36).slice(2, 9);
         if (!a.name) a.name = '이름 없는 외형';
         this.lib.push(a); if (this.lib.length > 60) this.lib.shift();
         this.save(); this.broadcast({ t: 'lib', lib: this.lib });
@@ -96,6 +120,48 @@ export class RoomHost {
         }
         break;
       case 'sitout': if (p) { p.sitOut = !!m.v; this.pushState(); this.maybeNext(); } break;
+      case 'react': {
+        const kinds = ['clap', 'wave', 'taunt', 'thumbs', 'cry', 'laugh', 'say'];
+        if (!p || !kinds.includes(m.kind) || Date.now() - (this.lastReact[pid] || 0) < 900) return;
+        this.lastReact[pid] = Date.now();
+        this.broadcast({ t: 'react', pid, kind: m.kind, text: clean(m.text, 30) });
+        break;
+      }
+      case 'seat': {   // move to an empty seat (self, or host moves anyone)
+        const target = m.pid && pid === this.hostPid ? this.t.players[m.pid] : p;
+        const to = Math.floor(+m.to);
+        if (!target || !(to >= 0 && to < P.MAX_SEATS) || P.playerAt(this.t, to)) return;
+        const h = this.t.hand;
+        if (h && h.stage !== 'showdown' && h.seats[target.seat]) { this.send(key, { t: 'toast', text: '핸드가 끝난 뒤에 자리를 옮길 수 있어요' }); return; }
+        target.seat = to; this.toast(`${target.nick} 님이 ${to + 1}번 자리로 옮겼어요`); this.pushState(); break;
+      }
+      case 'watch': {  // leave the seat and spectate (self, or host sends someone)
+        const tp = m.pid && pid === this.hostPid ? m.pid : pid;
+        const target = this.t.players[tp];
+        if (!target) return;
+        if (this.t.hand && this.t.hand.stage !== 'showdown' && this.t.hand.seats[target.seat]) { this.send(key, { t: 'toast', text: '이번 핸드가 끝나면 관전으로 바뀌어요' }); target.toWatch = true; return; }
+        this.toWatcher(tp); this.seatWatchers(); this.pushState(); break;
+      }
+      case 'join': {   // spectator asks for a seat now
+        const w = this.watchers.get(pid); if (!w) return;
+        this.seatWatchers(pid); this.pushState(); break;
+      }
+      case 'kick': {
+        if (pid !== this.hostPid || m.pid === pid) return;
+        const target = this.t.players[m.pid] || this.watchers.get(m.pid);
+        if (!target) return;
+        this.banned.set(m.pid, Date.now() + 10 * 60 * 1000);
+        for (const [k, v] of this.keys) if (v === m.pid) { this.send(k, { t: 'reject', reason: '방장이 방에서 내보냈어요' }); this.keys.delete(k); }
+        this.watchers.delete(m.pid);
+        const tp = this.t.players[m.pid];
+        if (tp) {
+          tp.connected = false;
+          P.forceFold(this.t, tp.seat);
+          if (this.t.hand?.stage === 'showdown') this.scheduleNext();
+          if (!this.t.hand || this.t.hand.stage === 'showdown' || !this.t.hand.seats[tp.seat]) this.removeIfGone(m.pid);
+        }
+        this.toast(`${target.nick} 님을 내보냈어요`); this.pushAvatars(); this.pushState(); break;
+      }
       case 'start':
         if (pid !== this.hostPid) return;
         this.running = true; this.maybeNext(true); this.pushState(); break;
@@ -116,10 +182,14 @@ export class RoomHost {
   hello(key, m) {
     const pid = clean(m.pid, 24) || key;
     const nick = clean(m.nick, 12) || '플레이어';
+    if ((this.banned.get(pid) || 0) > Date.now()) { this.send(key, { t: 'reject', reason: '방장이 내보낸 방이에요' }); return; }
     let p = this.t.players[pid];
-    if (!p) {
+    const w = this.watchers.get(pid);
+    if (!p && (w || P.freeSeat(this.t) < 0)) {
+      if (w) { w.nick = w.nick || nick; w.avatar = sanitize(m.avatar); }
+      else { this.watchers.set(pid, { nick, avatar: sanitize(m.avatar), chips: 0, joined: Date.now() }); this.toast(`${nick} 님이 관전으로 들어왔어요 (자리가 나면 자동 참가)`); }
+    } else if (!p) {
       const seat = P.freeSeat(this.t);
-      if (seat < 0) { this.send(key, { t: 'reject', reason: '방이 가득 찼어요 (최대 6명)' }); return; }
       const taken = Object.values(this.t.players).some(x => x.nick === nick);
       p = this.t.players[pid] = { id: pid, nick: taken ? nick + seat : nick, avatar: sanitize(m.avatar), seat, chips: this.t.settings.startChips, connected: true, sitOut: false };
       this.toast(`${p.nick} 님이 입장했어요`);
@@ -150,7 +220,8 @@ export class RoomHost {
     if (!this.running || this.nextTimer) return;
     const h = this.t.hand;
     if (h && h.stage !== 'showdown') return;
-    for (const p of Object.values(this.t.players)) this.removeIfGone(p.id);
+    for (const p of Object.values(this.t.players)) { this.removeIfGone(p.id); if (p.toWatch && this.t.players[p.id]) this.toWatcher(p.id); }
+    this.seatWatchers();
     if (P.startHand(this.t)) {
       this.pushState();
       if (this.t.hand.stage === 'showdown') this.scheduleNext();

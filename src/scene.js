@@ -77,8 +77,9 @@ function chipStack(amount) {
 }
 
 export class PokerScene {
-  constructor(canvas, { onLook } = {}) {
-    this.canvas = canvas; this.onLook = onLook;
+  constructor(canvas, { onLook, onSfx } = {}) {
+    this.canvas = canvas; this.onLook = onLook; this.onSfx = onSfx || (() => { });
+    this.flyers = [];
     const r = this.r = new THREE.WebGLRenderer({ canvas, antialias: true });
     r.setPixelRatio(Math.min(devicePixelRatio, 2));
     r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -198,6 +199,9 @@ export class PokerScene {
       this.boardKey = ''; this.potKey = '';
     }
     const h = view.hand;
+    const potPos = this.polar(this.mySeat < 0 ? 0 : this.mySeat, -.5, TABLE_Y);
+    const deckPos = h && view.dealerSeat >= 0 ? this.polar(view.dealerSeat, .75, TABLE_Y + .06) : new THREE.Vector3(0, TABLE_Y + .06, 0);
+    const order = h ? Object.keys(h.seats).map(Number).sort((a, b) => ((a - view.dealerSeat + 5) % 6) - ((b - view.dealerSeat + 5) % 6)) : [];
     for (let seat = 0; seat < MAX; seat++) {
       const so = this.seatObjs[seat];
       const p = players.find(x => x.seat === seat);
@@ -227,7 +231,7 @@ export class PokerScene {
           const res = h?.results?.hands?.[seat]?.name;
           const lines = [{ t: p.nick + (p.connected ? '' : ' (나감)'), s: 50, b: true, c: acting ? '#ffd166' : '#fff' }, { t: `${p.chips.toLocaleString()} 칩`, s: 40, c: '#9fe0b5' }];
           if (res) lines.push({ t: res, s: 40, c: '#ffd166', b: true }); else if (hs?.lastAction) lines.push({ t: hs.lastAction, s: 40, c: '#f4a6a6' });
-          so.tag = textSprite(lines, { h: 70 * lines.length + 20, border: acting ? '#ffd166' : null, scale: .5 });
+          so.tag = textSprite(lines, { h: 70 * lines.length + 20, border: acting ? '#ffd166' : null, scale: .58 });
           so.tag.position.copy(this.polar(seat, SEAT_R - .02, 1.76 + .035 * lines.length));
           so.g.add(so.tag);
         } else if (!p) {
@@ -242,6 +246,7 @@ export class PokerScene {
         so.cardKey = cardKey;
         if (so.cards) so.g.remove(so.cards);
         so.cards = new THREE.Group(); so.g.add(so.cards);
+        const fresh = h && so.cardHand !== h.num; if (h) so.cardHand = h.num;
         hole.forEach((c, i) => {
           const m = makeCard(c);
           const off = (i - .5) * .21;
@@ -253,18 +258,29 @@ export class PokerScene {
             this.faceCenter(m, seat); m.rotateY(Math.PI);
             m.rotateX(c === '??' ? Math.PI / 2 : -Math.PI / 2);
           }
-          m.userData.t = 0; m.scale.setScalar(.01);
           so.cards.add(m);
+          if (fresh) {
+            const d = (i * order.length + order.indexOf(seat)) * .13;
+            m.scale.setScalar(m.userData.s || 1); this.fly(m, deckPos, m.position.clone(), d, .38, .18); this.onSfx('card', d);
+          } else { m.userData.t = 0; m.scale.setScalar(.01); }
         });
       }
       // bet chips
       const bet = hs ? hs.bet : 0;
       if (String(bet) !== so.betKey) {
         so.betKey = String(bet);
-        if (so.bet) so.g.remove(so.bet);
+        const old = so.bet, prevBet = so.prevBet || 0; so.prevBet = bet;
+        if (old) {
+          if (bet === 0 && prevBet > 0 && h) {            // street over: chips slide into the pot
+            old.children.filter(o => o.isSprite).forEach(o => o.visible = false);
+            const off = potPos.clone().sub(this.polar(seat, .7, TABLE_Y, -.22));
+            this.fly(old, new THREE.Vector3(), off, 0, .45, .05, () => so.g.remove(old)); this.onSfx('chip', .1);
+          } else so.g.remove(old);
+        }
         so.bet = new THREE.Group(); so.g.add(so.bet);
         if (bet > 0) {
           const st = chipStack(bet); st.position.copy(this.polar(seat, .7, TABLE_Y, -.22)); so.bet.add(st);
+          if (bet > prevBet) this.fly(st, this.polar(seat, 1.35, TABLE_Y + .02, -.1), st.position.clone(), 0, .3, .12);
           const lb = textSprite([{ t: bet.toLocaleString(), s: 64, b: true, c: '#ffe9a8' }], { h: 100, scale: .3, bg: 'rgba(0,0,0,.55)' });
           lb.position.copy(this.polar(seat, .7, TABLE_Y + .2, -.22)); so.bet.add(lb);
         }
@@ -281,14 +297,21 @@ export class PokerScene {
         const p = this.polar(this.mySeat < 0 ? 0 : this.mySeat, -.02, TABLE_Y + .085, (2 - i) * .275);
         m.position.copy(p); this.faceCenter(m, this.mySeat < 0 ? 0 : this.mySeat); m.rotateY(Math.PI); m.rotateX(-Math.PI / 2 + .55);
         if (this.hi && this.hi.includes(c)) { const glow = new THREE.Mesh(new THREE.PlaneGeometry(.29, .39), new THREE.MeshBasicMaterial({ color: 0xffd166 })); glow.position.z = -.003; m.add(glow); }
-        m.userData.t = 0; if (i >= prev) m.scale.setScalar(.01);
         this.board.add(m);
+        if (i >= prev) { const d = (i - prev) * .16; this.fly(m, deckPos, m.position.clone(), d, .42, .25); this.onSfx('flip', d + .3); }
       });
     }
     // pot
     const potTotal = h ? h.pot - Object.values(h.seats).reduce((a, s) => a + s.bet, 0) : 0;
     const pk = h && h.stage !== 'showdown' ? String(potTotal) : '';
     if (pk !== this.potKey) {
+      const winner = h?.results?.pots?.[0]?.winners?.[0];
+      if (!pk && this.potG.children.length && winner !== undefined) {
+        const g = new THREE.Group(); this.world.add(g);
+        this.potG.children.slice().forEach(o => { if (o.isSprite) o.visible = false; g.add(o); });
+        this.fly(g, new THREE.Vector3(), this.polar(winner, 1.1, TABLE_Y).sub(potPos), .5, .7, .2, () => setTimeout(() => this.world.remove(g), 2500));
+        this.onSfx('chip', .6, 8);
+      }
       this.potKey = pk; this.potG.clear();
       if (pk && potTotal > 0) {
         const st = chipStack(potTotal); st.position.copy(this.polar(this.mySeat < 0 ? 0 : this.mySeat, -.5, TABLE_Y)); this.potG.add(st);
@@ -340,6 +363,24 @@ export class PokerScene {
     this.cam.updateProjectionMatrix();
   }
 
+  fly(obj, from, to, delay, dur, arc, done) {
+    this.flyers = this.flyers.filter(f => f.obj !== obj);
+    obj.position.copy(from); obj.visible = delay <= 0;
+    this.flyers.push({ obj, from: from.clone(), to: to.clone(), t: -delay, dur, arc, done });
+  }
+  react(pid, kind, text) {
+    const so = this.seatObjs.find(o => o.avatar && o.avatar.userData.pid === pid);
+    if (!so) return false;
+    so.react = { kind, t0: this.clock.elapsedTime };
+    if (so.bubble) so.g.remove(so.bubble);
+    const label = text || { clap: '짝짝짝!', wave: '안녕~', taunt: '덤벼!', thumbs: '최고!', cry: '흑흑…', laugh: '하하하!' }[kind] || '';
+    if (label) {
+      so.bubble = textSprite([{ t: label, s: 56, b: true, c: '#1d1408' }], { h: 110, scale: .5, bg: 'rgba(255,240,200,.95)' });
+      so.bubble.position.copy(so.base).setY(2.06); so.g.add(so.bubble);
+      const b = so.bubble; setTimeout(() => { if (so.bubble === b) { so.g.remove(b); so.bubble = null; } }, 3200);
+    }
+    return true;
+  }
   setHi(cards) { this.hi = cards || []; }
   setZoom(v) { this.zoomT = v ? 1 : 0; }
 
@@ -370,6 +411,15 @@ export class PokerScene {
     const grow = o => { if (o.userData.t !== undefined && o.userData.t < 1) { o.userData.t = Math.min(1, o.userData.t + dt * 4); o.scale.setScalar((o.userData.s || 1) * (.01 + .99 * (1 - (1 - o.userData.t) ** 3))); } };
     for (const so of this.seatObjs) { so.cards?.children.forEach(grow); }
     this.board.children.forEach(grow);
+    this.flyers = this.flyers.filter(f => {
+      f.t += dt;
+      if (f.t < 0) { f.obj.visible = false; return true; }
+      f.obj.visible = true;
+      const p = Math.min(1, f.t / f.dur), e = 1 - (1 - p) ** 3;
+      f.obj.position.lerpVectors(f.from, f.to, e); f.obj.position.y += Math.sin(p * Math.PI) * f.arc;
+      if (p >= 1) { f.done?.(); return false; }
+      return true;
+    });
     // ---- other players: look, stand (all-in), emotions ----
     this.seatObjs.forEach((so, i) => {
       const chair = this.chairs[i];
@@ -406,6 +456,19 @@ export class PokerScene {
         else if (I > .35) { armX = .15 * env; }                         // arms hang
         else { upY -= Math.max(0, Math.sin(tau * 1.5)) * .02; }        // a sigh
       }
+      const rc = so.react, rt = rc ? t - rc.t0 : 9;
+      let reactArms = null;
+      if (rt < 2.8) {
+        const w = Math.min(1, rt * 4) * Math.min(1, (2.8 - rt) * 3);
+        switch (rc.kind) {
+          case 'clap': reactArms = [-1.25 * w, (.55 + Math.sin(rt * 18) * .25) * -w, -1.25 * w, (.55 + Math.sin(rt * 18) * .25) * -w]; mood = 'happy'; break;
+          case 'wave': reactArms = [0, 0, -2.6 * w, (.3 + Math.sin(rt * 10) * .35) * w]; mood = 'happy'; break;
+          case 'taunt': reactArms = [0, 0, (-1.4 + Math.sin(rt * 9) * .5) * w, -.2 * w]; upX -= .1 * w; headX -= .2 * w; break;
+          case 'thumbs': reactArms = [0, 0, -1.5 * w, -.15 * w]; mood = 'happy'; break;
+          case 'cry': reactArms = [-1.7 * w, -.6 * w, -1.7 * w, -.6 * w]; mood = 'sad'; headX += .35 * w; headZ = Math.sin(rt * 7) * .08 * w; break;
+          case 'laugh': upX -= .18 * w; headX -= .35 * w; upY += Math.abs(Math.sin(rt * 14)) * .03 * w; mood = 'happy'; break;
+        }
+      }
       R.setMood(mood);
       R.up.position.y = lerp(R.up.position.y, upY + Math.sin(t * 1.4 + i * 1.7) * .006, k(12));
       R.up.rotation.x = lerp(R.up.rotation.x, upX, k(8));
@@ -415,6 +478,7 @@ export class PokerScene {
         const sx = j ? 1 : -1;
         let ax = armX, az = armZ * sx;
         if (lose && I > .35 && I <= .65 && j === 1) { ax = -1.7 * env; az = -.6; }   // one hand to the face
+        if (reactArms && (reactArms[j * 2] || reactArms[j * 2 + 1])) { ax = reactArms[j * 2]; az = reactArms[j * 2 + 1] * sx; }
         ar.rotation.x = lerp(ar.rotation.x, ax, k(10));
         ar.rotation.z = lerp(ar.rotation.z, az, k(10));
       });

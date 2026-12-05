@@ -142,6 +142,47 @@ label{font-size:14px;color:var(--dim)}
 .sw button[aria-pressed=true]{border:3px solid var(--gold);transform:scale(1.1)}
 .avft{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line);flex-wrap:wrap;justify-content:flex-end}
 @media(max-width:640px){.avbody{grid-template-columns:1fr}.avbody canvas{width:100%;height:220px}}
+#peopleModal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center;z-index:20;padding:12px}
+.plist{display:grid;gap:8px}
+.prow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:rgba(255,255,255,.05);border-radius:14px;padding:8px 12px}
+.prow .nm{flex:1 1 120px;font-weight:700}
+.prow .nm small{font-weight:400;color:var(--dim);margin-left:6px}
+.prow button{min-height:36px;padding:0 12px;font-size:13px}
+.prow.vacant .nm{color:var(--dim);font-weight:400}
+#reactPop{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(230px + env(safe-area-inset-bottom));width:min(440px,94vw);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:12px;display:grid;gap:10px;z-index:4}
+.rgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.rgrid button{min-height:44px;font-size:14px}
+.rgrid small,#reactBtn small{color:var(--dim);font-weight:400}
+.phr{display:flex;flex-wrap:wrap;gap:6px}
+.phr button{min-height:34px;padding:0 12px;font-size:13px;border-radius:999px;background:rgba(255,255,255,.08);font-weight:500}
+#reactBtn{background:var(--panel);border:1px solid var(--line);border-radius:999px;font-size:14px}
+#myBubble{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(240px + env(safe-area-inset-bottom));background:rgba(255,240,200,.95);color:#1d1408;font-weight:700;border-radius:16px;padding:8px 16px;pointer-events:none}
+@media(max-width:600px){
+  .top{flex-wrap:nowrap;overflow-x:auto;padding:calc(8px + env(safe-area-inset-top)) 8px 6px;gap:6px;scrollbar-width:none}
+  .top::-webkit-scrollbar{display:none}
+  .top .sp{display:none}
+  .top>*{flex:none}
+  .chip{min-height:38px;padding:4px 12px;font-size:13px}
+  .bottom{gap:6px;padding:6px 8px calc(8px + env(safe-area-inset-bottom))}
+  .boardRow{gap:6px}
+  #boardBar{padding:5px;gap:4px}
+  #boardBar .bc{width:36px;height:50px;font-size:14px;border-radius:6px}
+  #zoomBtn,#reactBtn{min-height:38px;padding:0 12px;font-size:13px}
+  .mine{padding:6px 10px;gap:8px;border-radius:16px}
+  .mine .bc{width:38px;height:54px;font-size:16px}
+  .mine .info{font-size:14px}
+  .acts{width:100%;padding:8px;border-radius:16px}
+  .acts .btns button{min-height:48px;font-size:15px}
+  .raise input[type=range]{flex:1 0 100%}
+  .raise input[type=number]{width:96px;min-height:38px}
+  .raise button{flex:1 1 0;min-height:38px}
+  .wait{padding:8px 12px;font-size:14px;width:100%}
+  #banner{top:calc(56px + env(safe-area-inset-top));padding:6px 14px}
+  #banner h2{font-size:20px}
+  #toasts{top:120px}
+  #reactPop,#myBubble{bottom:auto;top:calc(60px + env(safe-area-inset-top))}
+  .acts small,.rgrid small,#reactBtn small{display:none}
+}
 #setModal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center;z-index:20;padding:12px}
 </style>
 </head>
@@ -192,7 +233,9 @@ label{font-size:14px;color:var(--dim)}
     <div class="sp"></div>
     <button class="chip gold hidden" id="hostStart">게임 시작</button>
     <button class="chip hidden" id="hostSet">설정</button>
+    <button class="chip" id="peopleBtn">참가자</button>
     <button class="chip" id="avBtn">외형</button>
+    <button class="chip" id="muteBtn" aria-pressed="false">소리 켜짐</button>
     <button class="chip" id="boardBtn">게시판<span id="unread" class="badge hidden">0</span></button>
     <button class="chip" id="leave">나가기</button>
   </div>
@@ -203,6 +246,7 @@ label{font-size:14px;color:var(--dim)}
     <div class="boardRow">
       <div id="boardBar" aria-label="공용 카드"></div>
       <button class="ghost" id="zoomBtn" aria-pressed="false">카드 크게 보기 <small>Space</small></button>
+      <button class="ghost" id="reactBtn" aria-expanded="false">리액션 <small>1~6</small></button>
     </div>
     <div class="mine">
       <div class="cards" id="myCards"></div>
@@ -230,6 +274,22 @@ label{font-size:14px;color:var(--dim)}
     </div>
     <div class="wait hidden" id="wait"></div>
   </div>
+  <div id="reactPop" class="hidden" role="dialog" aria-label="리액션">
+    <div class="rgrid">
+      <button data-react="clap">박수 <small>1</small></button>
+      <button data-react="wave">손 흔들기 <small>2</small></button>
+      <button data-react="taunt">도발 <small>3</small></button>
+      <button data-react="thumbs">엄지척 <small>4</small></button>
+      <button data-react="cry">울기 <small>5</small></button>
+      <button data-react="laugh">웃기 <small>6</small></button>
+    </div>
+    <div class="phr">
+      <button data-say="나이스!">나이스!</button><button data-say="빨리 해요~">빨리 해요~</button><button data-say="블러핑이지?">블러핑이지?</button>
+      <button data-say="올인 각">올인 각</button><button data-say="고민되네…">고민되네…</button><button data-say="GG">GG</button>
+    </div>
+    <form id="sayForm" class="row"><input id="sayTxt" maxlength="30" placeholder="말풍선 직접 쓰기 (30자)" autocomplete="off"><button class="gold" type="submit" style="flex:0 0 auto">보내기</button></form>
+  </div>
+  <div id="myBubble" class="hidden"></div>
   <div class="hint">드래그 또는 ←→↑↓ 로 고개 돌리기 · 더블클릭으로 정면 · Space 카드 크게 보기</div>
 
   <aside id="boardPanel" aria-label="방 게시판">
@@ -253,6 +313,16 @@ label{font-size:14px;color:var(--dim)}
       <div><label for="sSec">턴 시간(초)</label><input id="sSec" type="number" min="10" max="120"></div>
     </div>
     <div class="row"><button class="ghost" id="setCancel">취소</button><button class="gold" id="setSave">저장</button></div>
+  </div>
+</div>
+
+<div id="peopleModal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="pplTitle">
+  <div class="card" style="width:min(520px,100%);max-height:calc(100vh - 24px);overflow:auto">
+    <div class="row" style="align-items:center"><h2 id="pplTitle">참가자</h2><button class="ghost" id="pplClose" style="flex:0 0 auto">닫기</button></div>
+    <p class="note" style="margin:0" id="pplNote"></p>
+    <div id="seatList" class="plist"></div>
+    <h3 style="margin:8px 0 0;font-size:16px">관전 · 대기열</h3>
+    <div id="watchList" class="plist"></div>
   </div>
 </div>
 

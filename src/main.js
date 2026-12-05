@@ -3,6 +3,8 @@ import { RoomHost } from './host.js';
 import { PokerScene } from './scene.js';
 import { PRESETS, OPTS, SKINS, COLORS, sanitize, randomAvatar, Preview, faceIcon } from './avatar.js';
 import { bestHand } from './poker.js';
+import { unlock, play, isMuted, setMuted } from './sound.js';
+addEventListener('pointerdown', unlock); addEventListener('keydown', unlock);
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -18,7 +20,7 @@ let myAvatars = store.get('khold-my-avatars', []).map(sanitize);
 let lib = [];
 let conn = null, host = null, hostTransport = null, scene = null;
 let view = null, running = false, hostPid = null, turnLeft = 0, stateAt = 0;
-let posts = [], seenPosts = 0, avatars = {};
+let posts = [], seenPosts = 0, avatars = {}, watchers = [];
 
 // ---------- lobby ----------
 $('nick').value = me.nick;
@@ -104,7 +106,8 @@ function enterGame(code) {
   $('lobby').classList.add('hidden'); $('game').classList.remove('hidden');
   $('roomCode').textContent = code;
   history.replaceState(null, '', location.pathname + location.search + '#' + code);
-  scene = new PokerScene($('view'), { onLook: (y, p) => conn?.send({ t: 'look', y: +y.toFixed(3), p: +p.toFixed(3) }) });
+  scene = new PokerScene($('view'), { onLook: (y, p) => conn?.send({ t: 'look', y: +y.toFixed(3), p: +p.toFixed(3) }), onSfx: (n, d, a) => play(n, d, a) });
+  updMute();
   lobErr('');
 }
 
@@ -114,13 +117,103 @@ function onMsg(m) {
     case 'welcome': break;
     case 'reject': closed(m.reason); break;
     case 'avs': if (m.avs && typeof m.avs === 'object') { avatars = m.avs; if (view) render(); } break;
-    case 'state': view = m.v; running = m.running; hostPid = m.host; turnLeft = m.turnLeft; stateAt = performance.now(); render(); break;
+    case 'state': sfx(view, m.v); view = m.v; running = m.running; hostPid = m.host; turnLeft = m.turnLeft; watchers = Array.isArray(m.watchers) ? m.watchers : []; stateAt = performance.now(); render(); if (!$('peopleModal').classList.contains('hidden')) renderPeople(); break;
+    case 'react': onReact(m); break;
     case 'board': posts = Array.isArray(m.posts) ? m.posts : []; renderBoard(); break;
     case 'lib': lib = (Array.isArray(m.lib) ? m.lib : []).map(sanitize); if (!$('avModal').classList.contains('hidden') && avTab === 'shared') renderAvPane(); break;
     case 'looks': if (m.looks && typeof m.looks === 'object') { const l = { ...m.looks }; delete l[pid]; scene?.setLooks(l); } break;
     case 'toast': toast(String(m.text || '')); break;
   }
 }
+
+// sounds derived from state changes
+const ACT_SFX = { '폴드': 'fold', '체크': 'check', '콜': 'chip', '벳': 'chip', '레이즈': 'chip', '올인': 'allin' };
+function sfx(prev, next) {
+  const ph = prev?.hand, nh = next?.hand;
+  if (!nh) return;
+  if (!ph || ph.num !== nh.num) { play('shuffle'); return; }
+  for (const [s, x] of Object.entries(nh.seats)) {
+    const was = ph.seats[s]?.lastAction;
+    if (x.lastAction && x.lastAction !== was && ACT_SFX[x.lastAction]) play(ACT_SFX[x.lastAction]);
+  }
+  if (next.legal && !prev.legal) play('turn', .15);
+  if (nh.results && !ph.results) {
+    const mine = next.players.find(p => p.id === pid);
+    const e = mine && nh.results.emotes?.[mine.seat];
+    play(e ? (e.type === 'win' ? 'win' : 'lose') : 'pop', .4);
+  }
+}
+function updMute() { const m = isMuted(); $('muteBtn').textContent = m ? '소리 꺼짐' : '소리 켜짐'; $('muteBtn').setAttribute('aria-pressed', m); }
+$('muteBtn').onclick = () => { setMuted(!isMuted()); updMute(); unlock(); play('pop'); };
+
+// reactions
+const REACT_LABEL = { clap: '짝짝짝!', wave: '안녕~', taunt: '덤벼!', thumbs: '최고!', cry: '흑흑…', laugh: '하하하!' };
+let bubbleT;
+function onReact(m) {
+  const kind = String(m.kind), text = String(m.text || '');
+  if (m.pid === pid) {
+    const b = $('myBubble'); b.textContent = '나: ' + (text || REACT_LABEL[kind] || ''); b.classList.remove('hidden');
+    clearTimeout(bubbleT); bubbleT = setTimeout(() => b.classList.add('hidden'), 3000);
+  } else if (!scene?.react(m.pid, kind, text)) {
+    const w = watchers.find(x => x.id === m.pid); if (w) toast(`${w.nick}: ${text || REACT_LABEL[kind] || ''}`);
+  }
+  play(kind === 'clap' ? 'chip' : 'pop');
+}
+const sendReact = (kind, text) => { conn?.send({ t: 'react', kind, text }); };
+function toggleReact(v) { const o = v ?? $('reactPop').classList.contains('hidden'); $('reactPop').classList.toggle('hidden', !o); $('reactBtn').setAttribute('aria-expanded', o); }
+$('reactBtn').onclick = () => toggleReact();
+document.querySelectorAll('[data-react]').forEach(b => b.onclick = () => { sendReact(b.dataset.react); toggleReact(false); });
+document.querySelectorAll('[data-say]').forEach(b => b.onclick = () => { sendReact('say', b.dataset.say); toggleReact(false); });
+$('sayForm').onsubmit = e => { e.preventDefault(); const t = $('sayTxt').value.trim(); if (!t) return; sendReact('say', t); $('sayTxt').value = ''; toggleReact(false); };
+
+// people panel (seats, spectators, host tools)
+function btn(label, cls, fn) { const b = document.createElement('button'); b.className = cls; b.textContent = label; b.onclick = fn; return b; }
+let kickArm = { id: '', at: 0 };
+function kickBtn(id) {
+  const armed = kickArm.id === id && Date.now() - kickArm.at < 4000;
+  return btn(armed ? '정말 내보내기' : '내보내기', 'wine', () => {
+    if (kickArm.id === id && Date.now() - kickArm.at < 4000) { kickArm = { id: '', at: 0 }; conn.send({ t: 'kick', pid: id }); }
+    else { kickArm = { id, at: Date.now() }; renderPeople(); setTimeout(renderPeople, 4100); }
+  });
+}
+function renderPeople() {
+  if (!view) return;
+  const isHost = hostPid === pid, mine = view.players.find(p => p.id === pid);
+  const inHand = s => view.hand && view.hand.stage !== 'showdown' && view.hand.seats[s];
+  $('pplNote').textContent = isHost ? '방장은 참가자를 내보내거나 관전으로 보낼 수 있어요. 빈 자리를 누르면 그 자리로 옮겨요.' : '빈 자리를 누르면 그 자리로 옮겨요 (핸드 중이 아닐 때).';
+  const rows = [];
+  for (let s = 0; s < 6; s++) {
+    const p = view.players.find(x => x.seat === s);
+    const r = document.createElement('div'); r.className = 'prow' + (p ? '' : ' vacant');
+    const nm = document.createElement('span'); nm.className = 'nm';
+    if (p) {
+      nm.textContent = `${s + 1}. ${p.nick}`;
+      const sm = document.createElement('small'); sm.textContent = `${p.chips.toLocaleString()} 칩${p.id === hostPid ? ' · 방장' : ''}${p.id === pid ? ' · 나' : ''}${p.connected ? '' : ' · 연결 끊김'}`; nm.append(sm);
+      r.append(nm);
+      if (p.id === pid) r.append(btn('관전하기', 'ghost', () => conn.send({ t: 'watch' })));
+      else if (isHost) r.append(btn('관전으로', 'ghost', () => conn.send({ t: 'watch', pid: p.id })), kickBtn(p.id));
+    } else {
+      nm.textContent = `${s + 1}. 빈 자리`; r.append(nm);
+      if (mine && !inHand(mine.seat)) r.append(btn('여기 앉기', 'green', () => conn.send({ t: 'seat', to: s })));
+      else if (!mine) r.append(btn('여기 앉기', 'green', () => conn.send({ t: 'join' })));
+    }
+    rows.push(r);
+  }
+  $('seatList').replaceChildren(...rows);
+  const wr = watchers.map((w, i) => {
+    const r = document.createElement('div'); r.className = 'prow';
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = `${i + 1}. ${w.nick}`;
+    if (w.id === pid) { const sm = document.createElement('small'); sm.textContent = '나'; nm.append(sm); }
+    r.append(nm);
+    if (w.id === pid && view.players.length < 6) r.append(btn('자리에 앉기', 'green', () => conn.send({ t: 'join' })));
+    if (isHost && w.id !== pid) r.append(kickBtn(w.id));
+    return r;
+  });
+  $('watchList').replaceChildren(...(wr.length ? wr : [Object.assign(document.createElement('p'), { className: 'note', textContent: '관전 중인 사람이 없어요. 6명이 다 차면 새로 온 사람은 여기서 기다렸다가 자리가 나면 자동으로 앉아요.' })]));
+}
+$('peopleBtn').onclick = () => { $('peopleModal').classList.remove('hidden'); renderPeople(); };
+$('pplClose').onclick = () => $('peopleModal').classList.add('hidden');
+$('peopleModal').addEventListener('click', e => { if (e.target.id === 'peopleModal') $('peopleModal').classList.add('hidden'); });
 
 function toast(text) {
   const d = document.createElement('div'); d.textContent = text; $('toasts').append(d);
@@ -185,7 +278,7 @@ function render() {
   }
   // waiting / info
   let w = '';
-  if (!mine) w = '관전 중이에요. 자리가 나면 다시 참가해 주세요.';
+  if (!mine) { const qi = watchers.findIndex(x => x.id === pid); w = qi >= 0 ? `관전 중이에요 (대기 ${qi + 1}번). 자리가 나면 자동으로 앉아요. 참가자 버튼에서 바로 앉을 수도 있어요.` : '관전 중이에요.'; }
   else if (mine.chips === 0 && (!hs || h.stage === 'showdown')) w = 'rebuy';
   else if (!running) w = isHost ? (view.players.length < 2 ? '친구에게 방 링크나 코드를 보내 주세요. 2명 이상이면 게임 시작을 누를 수 있어요.' : '준비되면 위의 게임 시작을 눌러 주세요.') : '방장이 게임을 시작하길 기다리는 중…';
   else if (!hs && h && h.stage !== 'showdown') w = '다음 핸드부터 참가해요.';
@@ -250,6 +343,7 @@ addEventListener('keydown', e => {
   if (k === 'r' && view?.legal?.canRaise) $('bRaise').click();
   if (k === 'b') toggleBoard();
   if (e.key === ' ') { e.preventDefault(); setZoom(!zoomOn); }
+  const rk = ['clap', 'wave', 'taunt', 'thumbs', 'cry', 'laugh'][+e.key - 1]; if (rk) sendReact(rk);
 });
 addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
 (function keyLoop() {
@@ -445,4 +539,4 @@ $('avExport').onclick = async () => {
   try { await navigator.clipboard.writeText(code); toast('외형 코드를 복사했어요. 친구가 "내 외형 > 코드로 가져오기"에 붙여넣으면 돼요.'); }
   catch { setTab('mine'); const t = $('impTxt'); if (t) { t.value = code; t.select(); } toast('복사가 막혀 있어요. 아래 칸의 코드를 직접 복사해 주세요.'); }
 };
-addEventListener('keydown', e => { if (e.key === 'Escape') { $('avModal').classList.add('hidden'); $('setModal').classList.add('hidden'); toggleBoard(false); } });
+addEventListener('keydown', e => { if (e.key === 'Escape') { $('avModal').classList.add('hidden'); $('setModal').classList.add('hidden'); $('peopleModal').classList.add('hidden'); toggleReact(false); toggleBoard(false); } });

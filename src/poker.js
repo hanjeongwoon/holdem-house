@@ -317,6 +317,15 @@ function finish(t) {
   h.endedAt = Date.now();
 }
 
+// remove a seat from the current hand (kick / leave): folds it right away
+export function forceFold(t, seat) {
+  const h = t.hand;
+  if (!h || h.stage === 'showdown' || !h.seats[seat] || h.seats[seat].folded) return;
+  if (h.toAct === seat) { act(t, seat, { type: 'fold' }); return; }
+  h.seats[seat].folded = true; h.seats[seat].lastAction = '폴드';
+  if (roundComplete(t)) advance(t);
+}
+
 // Public view for a given viewer id
 export function viewFor(t, viewerId) {
   const h = t.hand;
