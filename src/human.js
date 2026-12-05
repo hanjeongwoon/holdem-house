@@ -194,7 +194,7 @@ function addCloth(B, body, z, off, mat) {
 
 // ---------- facial expressions (vertex displacement around rest-pose landmarks) ----------
 const FACE_GLSL = `
-uniform vec4 uE1; uniform vec4 uE2; uniform vec4 uEye; uniform vec4 uMou; uniform vec4 uS1; uniform vec4 uS2;
+uniform vec4 uE1; uniform vec4 uE2; uniform vec4 uEye; uniform vec4 uMou; uniform vec4 uS1; uniform vec4 uS2; uniform vec2 uLipK;
 vec3 faceDisp(vec3 p) {
   vec3 d = vec3(0.);
   float sd = p.x >= 0. ? 1. : -1., ax = abs(p.x);
@@ -212,7 +212,7 @@ vec3 faceDisp(vec3 p) {
   float gn = exp(-dot(p - nb, p - nb) / (.03 * .03)) * smoothstep(uMou.y - .03, uMou.y, p.z);
   d += (p - nb) * uS2.x * .8 * gn;
   float lipB = exp(-pow(p.y - uMou.x, 2.) / (.009 * .009)) * exp(-pow(max(ax - uMou.z * .7, 0.), 2.) / (.01 * .01)) * smoothstep(uMou.y - .02, uMou.y, p.z);
-  d += vec3(0., sign(p.y - uMou.x) * .007, .01) * uS2.y * lipB;
+  d += vec3(0., sign(p.y - uMou.x) * uLipK.x, uLipK.y) * uS2.y * lipB;
   vec3 cb = vec3(sd * .048, uEye.y - .03, uMou.y - .03);
   d += exp(-dot(p - cb, p - cb) / (.022 * .022)) * vec3(sd * .007, .002, .006) * uS2.z;
   // whole-mouth band: both lips move together, more toward the corners (smooth curve, no local bumps)
@@ -245,7 +245,7 @@ vec3 faceDisp(vec3 p) {
 `;
 function faceUniforms(B) {
   const m = B.lm;
-  return { uE1: { value: new THREE.Vector4() }, uE2: { value: new THREE.Vector4() }, uEye: { value: new THREE.Vector4(m.eye.x, m.eye.y, m.eye.z, 0) }, uMou: { value: new THREE.Vector4(m.mouth.x, m.mouth.y, m.mouth.z, 0) }, uS1: { value: new THREE.Vector4() }, uS2: { value: new THREE.Vector4(0, 0, 0, B.rest.neck_01.p.y + .03) } };
+  return { uE1: { value: new THREE.Vector4() }, uE2: { value: new THREE.Vector4() }, uEye: { value: new THREE.Vector4(m.eye.x, m.eye.y, m.eye.z, 0) }, uMou: { value: new THREE.Vector4(m.mouth.x, m.mouth.y, m.mouth.z, 0) }, uS1: { value: new THREE.Vector4() }, uS2: { value: new THREE.Vector4(0, 0, 0, B.rest.neck_01.p.y + .03) }, uLipK: { value: new THREE.Vector2(.007, .01) } };
 }
 function patchFace(sh, U, hasRest) {
   Object.assign(sh.uniforms, U);
@@ -271,8 +271,8 @@ function genderGLSL(B, a) {
 function beardGLSL(B, a) {
   if (a.facial === 'none' || a.facial === undefined) return '';
   const m = B.lm.mouth, my = f3(m.x), mz = f3(m.y), mw = f3(m.z), hc = new THREE.Color(a.hairColor);
-  hc.lerp(new THREE.Color('#2a1d15'), .55); // keep beards believable even with dyed hair
-  const col = `vec3(${f3(hc.r * .7)}, ${f3(hc.g * .7)}, ${f3(hc.b * .7)})`;
+  if (a.body !== 'f') hc.lerp(new THREE.Color('#2a1d15'), .55); // keep beards believable even with dyed hair
+  const k = a.body !== 'f' ? .7 : .55, col = `vec3(${f3(hc.r * k)}, ${f3(hc.g * k)}, ${f3(hc.b * k)})`;
   const must = `smoothstep(${my} + .0035 - ax * .12, ${my} + .0065 - ax * .12, p.y) * (1. - smoothstep(${my} + .015 - ax * .3, ${my} + .021 - ax * .3, p.y)) * (1. - smoothstep(${mw} + .0, ${mw} + .009, ax))`;
   const chin = `smoothstep(${my} - .056, ${my} - .046, p.y) * (1. - smoothstep(${my} - .016, ${my} - .011, p.y)) * (1. - smoothstep(.016, .026, ax))`;
   const jaw = `smoothstep(${my} - .072, ${my} - .056, p.y) * (1. - (1. - smoothstep(.006, .01, abs(p.y - ${my}))) * (1. - smoothstep(${mw} - .004, ${mw} + .004, ax))) * (1. - smoothstep(${my} - .006 + ax * .25, ${my} + .012 + ax * .3, p.y)) * smoothstep(${mz} - .14, ${mz} - .1, p.z)`;
@@ -300,16 +300,16 @@ const hairline = (front, side, back) => az => { const c = Math.cos(az); return c
 
 function buildHair(B, a, hm, add) {
   const H = a.hair, top = headR(B, Y), hatted = a.hat !== 'none';
-  const capM = hm.clone(); capM.alphaMap = fadeTex(); capM.alphaHash = true;
+  const capM = a.body === 'f' ? hm : hm.clone(); if (a.body !== 'f') { capM.alphaMap = fadeTex(); capM.alphaHash = true; }
   const cap = (front = 1.0, side = 1.42, back = 1.95, th = .014, vol = .012) =>
     (vol = hatted ? Math.min(vol, .004) : vol, add(surfGeo(B, 0, 0, -Math.PI, Math.PI, (pol, az, t) => th + vol * Math.cos(pol * .9) ** 2 * (1 - t * .6), 64, 22, hairline(front, side, back)), capM));
   if (H === 'bald') return;
   if (H === 'short') cap(1.02, 1.38, 1.9, .012, .014);
   else if (H === 'side') { cap(1.05, 1.4, 1.9, .013, .02); const sw = add(surfGeo(B, .2, .95, -.2, 1.3, (pol, az) => .028 * Math.sin(pol * 2.4) + .012, 20, 10), hm); }
   else if (H === 'curly') {
-    cap(.98, 1.45, 1.95, hatted ? .008 : .02, .03);
+    cap(.98, 1.45, 1.95, hatted && a.body !== 'f' ? .008 : .02, .03);
     const ball = new THREE.SphereGeometry(.026, 10, 8);
-    for (let i = 0; i < 70; i++) { const pol = Math.acos(1 - Math.random() * 1.1), az = Math.random() * Math.PI * 2 - Math.PI; if (pol > hairline(.95, 1.4, 1.9)(az) || (hatted && pol < 1.6)) continue; const d = sdir(pol, az); add(ball, hm).position.copy(B.hc).addScaledVector(d, headR(B, d) + .03); }
+    for (let i = 0; i < 70; i++) { const pol = Math.acos(1 - Math.random() * 1.1), az = Math.random() * Math.PI * 2 - Math.PI; if (pol > hairline(.95, 1.4, 1.9)(az) || (hatted && pol < (a.body === 'f' ? 1.3 : 1.6))) continue; const d = sdir(pol, az); add(ball, hm).position.copy(B.hc).addScaledVector(d, headR(B, d) + .03); }
   } else if (H === 'mohawk') {
     cap(1.0, 1.5, 1.9, .003, 0).material = hm.clone(); // shaved sides: barely-there layer
     if (!hatted) for (const az of [0, Math.PI]) add(surfGeo(B, az ? 0 : .95, az ? 1.7 : 0, az - .2, az + .2, (pol, a2) => .012 + .06 * Math.abs(Math.cos((a2 - az) / .2 * Math.PI / 2)) ** 1.5 * Math.min(1, (az ? 1.75 - pol : pol + .1) * 2.5), 12, 16), hm);
@@ -463,7 +463,8 @@ export function buildHuman(a, g, opts = {}) {
   const GB = a.body === 'f' ? [0, 0, 0, 0, 0, 0, 0] : [.05, .45, .15, .05, .05, -.2, .35];
   FU.uS1.value.set(FACE[0] + GB[0], FACE[1] + GB[1], FACE[2] + GB[2], FACE[3] + GB[3]);
   FU.uS2.value.x = ({ small: -.6, normal: 0, big: .7 }[a.nose] ?? 0) + GB[4];
-  FU.uS2.value.y = (({ thin: -.8, normal: 0, full: 1 }[a.lips] ?? 0) + GB[5]) * (a.body === 'f' ? .55 : 1); // women keep the earlier lip scale
+  FU.uS2.value.y = (({ thin: -.8, normal: 0, full: 1 }[a.lips] ?? 0) + GB[5]);
+  if (a.body === 'f') FU.uLipK.value.set(.004, .005); // women keep the earlier lip shape
   FU.uS2.value.z = (a.head === 'square' || a.head === 'heart' ? .6 : a.head === 'round' ? -.3 : 0) + GB[6];
   // eye colour: recolour the iris, keep the white
   if (eyes && a.eyeColor && a.eyeColor !== 'brown') {
