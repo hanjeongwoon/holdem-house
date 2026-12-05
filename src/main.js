@@ -156,6 +156,7 @@ let bubbleT;
 function onReact(m) {
   const kind = String(m.kind), text = String(m.text || '');
   if (m.pid === pid) {
+    scene?.selfReact(kind);
     const b = $('myBubble'); b.textContent = '나: ' + (text || REACT_LABEL[kind] || ''); b.classList.remove('hidden');
     clearTimeout(bubbleT); bubbleT = setTimeout(() => b.classList.add('hidden'), 3000);
   } else if (!scene?.react(m.pid, kind, text)) {
@@ -238,6 +239,7 @@ function cardEl(c, cls) {
 function render() {
   if (!view) return;
   for (const p of view.players) p.avatar = avatars[p.id] || {};
+  if (avatars[pid]?.skin) scene.setMySkin(avatars[pid].skin);
   const h = view.hand;
   const mine = view.players.find(p => p.id === pid);
   const isHost = hostPid === pid;

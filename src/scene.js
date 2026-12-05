@@ -105,6 +105,10 @@ export class PokerScene {
     this.turnRing = new THREE.Mesh(new THREE.TorusGeometry(.26, .014, 8, 48), new THREE.MeshBasicMaterial({ color: 0xffd166 }));
     this.turnRing.rotation.x = Math.PI / 2; this.turnRing.visible = false; this.world.add(this.turnRing);
     this.looks = {};
+    // first-person hands (my own reactions), attached to the camera
+    this.scene.add(this.cam);
+    this.vm = new THREE.Group(); this.vm.visible = false; this.cam.add(this.vm);
+    this.setMySkin('#eec19d');
     this.bindControls();
     const ro = this.ro = new ResizeObserver(() => this.resize()); ro.observe(canvas);
     this.resize();
@@ -381,6 +385,30 @@ export class PokerScene {
     }
     return true;
   }
+  setMySkin(color) {
+    if (this.mySkin === color) return; this.mySkin = color;
+    this.vm.clear();
+    const m = new THREE.MeshToonMaterial({ color }), sleeve = new THREE.MeshToonMaterial({ color: 0x2b2f3a });
+    const ol = new THREE.MeshBasicMaterial({ color: 0x14100e, side: THREE.BackSide });
+    ol.onBeforeCompile = sh => { sh.vertexShader = sh.vertexShader.replace('#include <begin_vertex>', 'vec3 transformed = position + normal * 0.006;'); };
+    const mk = (geo, mat, x, y, z, parent) => { const o = new THREE.Mesh(geo, mat); o.position.set(x, y, z); o.add(new THREE.Mesh(geo, ol)); parent.add(o); return o; };
+    const hand = (side, thumbsUp) => {
+      const g = new THREE.Group();
+      mk(new THREE.CylinderGeometry(.045, .05, .3, 14), sleeve, 0, -.22, 0, g);
+      if (thumbsUp) {
+        mk(new THREE.BoxGeometry(.11, .1, .1), m, 0, 0, 0, g);
+        for (let f = 0; f < 4; f++) mk(new THREE.CapsuleGeometry(.018, .06, 4, 8), m, 0, .035 - f * .024, -.05, g).rotation.z = Math.PI / 2;
+        mk(new THREE.CapsuleGeometry(.028, .09, 6, 10), m, side * .03, .1, 0, g);
+      } else {
+        mk(new THREE.BoxGeometry(.11, .12, .035), m, 0, 0, 0, g);
+        for (let f = 0; f < 4; f++) mk(new THREE.CapsuleGeometry(.016, .07, 4, 8), m, -.039 + f * .026, .1, 0, g);
+        mk(new THREE.CapsuleGeometry(.018, .05, 4, 8), m, side * .07, .02, 0, g).rotation.z = side * -.8;
+      }
+      g.visible = false; this.vm.add(g); return g;
+    };
+    this.vmParts = { thumb: hand(-1, true), waveR: hand(-1, false), clapL: hand(1, false), clapR: hand(-1, false) };
+  }
+  selfReact(kind) { this.selfR = { kind, t0: this.clock.elapsedTime }; }
   setHi(cards) { this.hi = cards || []; }
   setZoom(v) { this.zoomT = v ? 1 : 0; }
 
@@ -496,6 +524,19 @@ export class PokerScene {
       head.rotation.x = lerp(head.rotation.x, -tp * .9 + headX, k(8));
       head.rotation.z = lerp(head.rotation.z, headZ, k(8));
     });
+    // my own hands in view while I react
+    const sr = this.selfR, srt = sr ? t - sr.t0 : 9, P = this.vmParts;
+    const on = srt < 3 && ['thumbs', 'wave', 'clap'].includes(sr?.kind) && this.mySeat >= 0;
+    this.vm.visible = on;
+    if (on) {
+      const rise = Math.min(1, srt * 5) * Math.min(1, (3 - srt) * 4), dy = (1 - rise) * -.4;
+      Object.values(P).forEach(o => o.visible = false);
+      if (sr.kind === 'thumbs') { const o = P.thumb; o.visible = true; o.position.set(.16, -.16 + dy, -.48); o.rotation.set(.1, 2.4, .05); }
+      else if (sr.kind === 'wave') { const o = P.waveR; o.visible = true; o.position.set(.22, -.12 + dy, -.55); o.rotation.set(0, 0, Math.sin(srt * 10) * .35); }
+      else { const c = Math.abs(Math.sin(srt * 8)) * .09; P.clapL.visible = P.clapR.visible = true;
+        P.clapL.position.set(-.04 - c * .5, -.17 + dy, -.55); P.clapL.rotation.set(0, Math.PI / 2 - .2, 0);
+        P.clapR.position.set(.04 + c * .5, -.17 + dy, -.55); P.clapR.rotation.set(0, -Math.PI / 2 + .2, 0); }
+    }
     this.turnRing.scale.setScalar(1 + Math.sin(t * 5) * .05);
     this.r.render(this.scene, this.cam);
   }
