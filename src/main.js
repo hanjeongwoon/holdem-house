@@ -505,7 +505,7 @@ function editor() {
     cp.oninput = () => setDraft({ ...draft, [key]: cp.value }); o.append(cp);
     field(label, o);
   };
-  opt('body', '체형'); sw('skin', '피부색', SKINS); opt('hair', '머리'); sw('hairColor', '머리색', COLORS);
+  opt('body', '체형'); sw('skin', '피부색', SKINS); opt('head', '얼굴형'); opt('nose', '코'); opt('lips', '입술'); opt('eyeColor', '눈 색'); opt('hair', '머리'); sw('hairColor', '머리색', COLORS);
   opt('facial', '수염'); opt('eyewear', '안경'); opt('hat', '모자'); sw('hatColor', '모자색', COLORS); opt('outfit', '옷'); sw('top', '옷 색', COLORS); opt('acc', '액세서리');
   const sv = document.createElement('button'); sv.className = 'green'; sv.textContent = '내 외형에 저장';
   const msg = document.createElement('span'); msg.className = 'note';

@@ -179,11 +179,27 @@ function addCloth(B, body, z, off, mat) {
 
 // ---------- facial expressions (vertex displacement around rest-pose landmarks) ----------
 const FACE_GLSL = `
-uniform vec4 uE1; uniform vec4 uE2; uniform vec4 uEye; uniform vec4 uMou;
+uniform vec4 uE1; uniform vec4 uE2; uniform vec4 uEye; uniform vec4 uMou; uniform vec4 uS1; uniform vec4 uS2;
 vec3 faceDisp(vec3 p) {
   vec3 d = vec3(0.);
   float sd = p.x >= 0. ? 1. : -1., ax = abs(p.x);
   float sm = sd > 0. ? uE1.x : uE1.y, fr = uE1.w;
+  // ---- static face shape (uS1: face width, jaw width, chin, face length / uS2: nose, lips, cheekbones, -) ----
+  float headM = smoothstep(uS2.w + .01, uS2.w + .05, p.y);                        // above the neck
+  float below = smoothstep(uEye.y - .01, uEye.y - .05, p.y) * headM;             // lower face
+  float lowJ = smoothstep(uMou.x + .015, uMou.x - .03, p.y) * headM;             // jaw line
+  d.x += sd * ax * (uS1.x * .17 * below + uS1.y * .3 * lowJ);
+  float frontC = smoothstep(uMou.y - .07, uMou.y - .03, p.z);
+  float chinM = smoothstep(uMou.x - .015, uMou.x - .05, p.y) * headM;
+  d += vec3(0., -.02, .007) * uS1.z * chinM * frontC;
+  d.y -= uS1.w * .02 * smoothstep(uEye.y - .02, uMou.x - .01, p.y) * headM;
+  vec3 nb = vec3(0., uEye.y - .045, uMou.y - .005);
+  float gn = exp(-dot(p - nb, p - nb) / (.03 * .03)) * smoothstep(uMou.y - .03, uMou.y, p.z);
+  d += (p - nb) * uS2.x * .8 * gn;
+  float lipB = exp(-pow(p.y - uMou.x, 2.) / (.009 * .009)) * exp(-pow(max(ax - uMou.z * .7, 0.), 2.) / (.01 * .01)) * smoothstep(uMou.y - .02, uMou.y, p.z);
+  d += vec3(0., sign(p.y - uMou.x) * .004, .005) * uS2.y * lipB;
+  vec3 cb = vec3(sd * .048, uEye.y - .03, uMou.y - .03);
+  d += exp(-dot(p - cb, p - cb) / (.022 * .022)) * vec3(sd * .007, .002, .006) * uS2.z;
   // whole-mouth band: both lips move together, more toward the corners (smooth curve, no local bumps)
   float zf = smoothstep(uMou.y - .045, uMou.y - .015, p.z);
   float band = exp(-pow(p.y - uMou.x, 2.) / (.013 * .013)) * exp(-pow(max(ax - uMou.z, 0.), 2.) / (.022 * .022)) * zf;
@@ -214,7 +230,7 @@ vec3 faceDisp(vec3 p) {
 `;
 function faceUniforms(B) {
   const m = B.lm;
-  return { uE1: { value: new THREE.Vector4() }, uE2: { value: new THREE.Vector4() }, uEye: { value: new THREE.Vector4(m.eye.x, m.eye.y, m.eye.z, 0) }, uMou: { value: new THREE.Vector4(m.mouth.x, m.mouth.y, m.mouth.z, 0) } };
+  return { uE1: { value: new THREE.Vector4() }, uE2: { value: new THREE.Vector4() }, uEye: { value: new THREE.Vector4(m.eye.x, m.eye.y, m.eye.z, 0) }, uMou: { value: new THREE.Vector4(m.mouth.x, m.mouth.y, m.mouth.z, 0) }, uS1: { value: new THREE.Vector4() }, uS2: { value: new THREE.Vector4(0, 0, 0, B.rest.neck_01.p.y + .03) } };
 }
 function patchFace(sh, U, hasRest) {
   Object.assign(sh.uniforms, U);
@@ -228,7 +244,7 @@ function beardGLSL(B, a) {
   const col = `vec3(${f3(hc.r * .55)}, ${f3(hc.g * .55)}, ${f3(hc.b * .55)})`;
   const must = `smoothstep(${my} + .0035 - ax * .12, ${my} + .0065 - ax * .12, p.y) * (1. - smoothstep(${my} + .015 - ax * .3, ${my} + .021 - ax * .3, p.y)) * (1. - smoothstep(${mw} + .0, ${mw} + .009, ax))`;
   const chin = `smoothstep(${my} - .056, ${my} - .046, p.y) * (1. - smoothstep(${my} - .016, ${my} - .011, p.y)) * (1. - smoothstep(.016, .026, ax))`;
-  const jaw = `smoothstep(${my} - .1, ${my} - .085, p.y) * (1. - (1. - smoothstep(.006, .01, abs(p.y - ${my}))) * (1. - smoothstep(${mw} - .004, ${mw} + .004, ax))) * (1. - smoothstep(${my} - .006 + ax * .25, ${my} + .012 + ax * .3, p.y)) * smoothstep(${mz} - .14, ${mz} - .1, p.z)`;
+  const jaw = `smoothstep(${my} - .072, ${my} - .056, p.y) * (1. - (1. - smoothstep(.006, .01, abs(p.y - ${my}))) * (1. - smoothstep(${mw} - .004, ${mw} + .004, ax))) * (1. - smoothstep(${my} - .006 + ax * .25, ${my} + .012 + ax * .3, p.y)) * smoothstep(${mz} - .14, ${mz} - .1, p.z)`;
   const mask = a.facial === 'mustache' ? must : a.facial === 'goatee' ? `max(${must}, ${chin})` : `max(${must}, ${jaw})`;
   return `{ vec3 p = vRest; float ax = abs(p.x);
     float mk = (${mask}) * smoothstep(${mz} - .12, ${mz} - .06, p.z) * step(.0, p.z);
@@ -410,6 +426,20 @@ export function buildHuman(a, g, opts = {}) {
   })(sm.onBeforeCompile);
   sm.customProgramCacheKey = () => 'skin' + a.facial + a.hairColor + hide;
   const FU = faceUniforms(B);
+  const FACE = { oval: [-.25, -.35, .3, .2], round: [.35, .25, -.35, -.35], square: [.2, .7, -.1, 0], long: [-.35, -.1, .5, .7], heart: [.1, -.6, .45, .1] }[a.head] || [0, 0, 0, 0];
+  FU.uS1.value.set(...FACE);
+  FU.uS2.value.x = { small: -.6, normal: 0, big: .7 }[a.nose] ?? 0;
+  FU.uS2.value.y = { thin: -.8, normal: 0, full: 1 }[a.lips] ?? 0;
+  FU.uS2.value.z = a.head === 'square' || a.head === 'heart' ? .6 : a.head === 'round' ? -.3 : 0;
+  // eye colour: recolour the iris, keep the white
+  if (eyes && a.eyeColor && a.eyeColor !== 'brown') {
+    const ec = new THREE.Color({ dark: '#2a1a10', blue: '#3f7fd0', green: '#4f8f4a', gray: '#8a9aa6', hazel: '#8a6a2a' }[a.eyeColor] || '#6b4226');
+    eyes.material = eyes.material.clone();
+    eyes.material.onBeforeCompile = sh => { sh.uniforms.uIris = { value: ec }; sh.fragmentShader = 'uniform vec3 uIris;\n' + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+      { vec3 c = diffuseColor.rgb; float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)), L = dot(c, vec3(.2126, .7152, .0722));
+        diffuseColor.rgb = mix(c, uIris * clamp(L * 3.2, .15, 1.4), smoothstep(.05, .14, mx - mn)); }`); };
+    eyes.material.customProgramCacheKey = () => 'iris';
+  }
   if (!opts.self) {
     sm.onBeforeCompile = (prev => sh => { prev(sh); patchFace(sh, FU, true); })(sm.onBeforeCompile);
     if (brows) { brows.material.onBeforeCompile = sh => patchFace(sh, FU, false); brows.material.customProgramCacheKey = () => 'brows'; }
