@@ -251,8 +251,14 @@ export function buildAvatar(a) {
     const hand = new THREE.Group(); hand.position.y = -.31; el.add(hand);
     const palm = add(new THREE.SphereGeometry(.068, 16, 12), skin, 0, -.02, 0, hand); palm.scale.set(.85, 1.1, .7);
     const thumb = add(new THREE.CapsuleGeometry(.022, .05, 4, 8), skin, -sx * .055, .005, .03, hand); thumb.rotation.z = -sx * .5;
+    // a dedicated big "thumbs up" fist, shown only for that reaction (kept upright by the scene)
+    const tu = new THREE.Group(); tu.visible = false; hand.add(tu);
+    const fist = add(new THREE.BoxGeometry(.11, .1, .1), skin, 0, 0, 0, tu);
+    for (let f = 0; f < 4; f++) add(new THREE.CapsuleGeometry(.018, .06, 4, 8), skin, 0, .035 - f * .024, .05, tu).rotation.z = Math.PI / 2;
+    const bigThumb = add(new THREE.CapsuleGeometry(.03, .09, 6, 10), skin, -sx * .03, .1, .01, tu);
+    tu.scale.setScalar(1.35);
     sp.rotation.set(-.55, 0, sx * .1); el.rotation.x = -1.0;
-    rig.arms.push({ sp, el, hand, thumb, sx });
+    rig.arms.push({ sp, el, hand, thumb, palm, tu, sx });
   }
   const neck = add(new THREE.CylinderGeometry(.06, .068, .1, 14), skin, 0, 1.15, 0);
   // accessory

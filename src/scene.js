@@ -460,13 +460,14 @@ export class PokerScene {
         else { upY -= Math.max(0, Math.sin(tau * 1.5)) * .03; L = Rr = P(.05, .05, -.2); } // sigh, arms hang
       }
       const rc = so.react, rt = rc ? t - rc.t0 : 9;
+      let thumbsUp = false;
       if (rt < 3.2) {
         const sw = Math.sin(rt * 9);
         switch (rc.kind) {
           case 'clap': { const c = Math.sin(rt * 16); L = Rr = P(-1.45, -.15 - c * .22, -.95); mood = 'happy'; break; }
           case 'wave': Rr = P(-2.8, .55 + sw * .4, -.45); mood = 'wink'; headZ = .15; break;
           case 'taunt': Rr = P(-1.5, .05, -.2 - (sw + 1) * .9); L = P(-.1, .75, -1.7); upX -= .14; headX -= .25; headZ = .12; mood = 'taunt'; break;
-          case 'thumbs': Rr = P(-1.55, .1, -.15, 2.2); mood = 'wink'; headZ = -.12; break;
+          case 'thumbs': Rr = P(-2.0, .2, -.55); thumbsUp = true; mood = 'wink'; headZ = -.12; break;
           case 'cry': L = Rr = P(-1.85, -.5, -2.25); mood = 'cry'; headX += .35; upY += Math.sin(rt * 22) * .008; break;
           case 'laugh': L = Rr = P(-.45, -.2, -1.95); upX -= .22; headX -= .4; upY += Math.abs(Math.sin(rt * 14)) * .04; mood = 'laugh'; break;
         }
@@ -482,7 +483,13 @@ export class PokerScene {
         ar.sp.rotation.z = lerp(ar.sp.rotation.z, T.z * ar.sx, k(10));
         ar.el.rotation.x = lerp(ar.el.rotation.x, T.e, k(10));
         const th = lerp(ar.thumb.scale.y, T.th, k(10)); ar.thumb.scale.set(1, th, 1);
-        ar.hand.rotation.y = lerp(ar.hand.rotation.y, T.th > 1 ? -ar.sx * 1.4 : 0, k(10));
+        const showTU = thumbsUp && ar.sx > 0;
+        ar.tu.visible = showTU; ar.palm.visible = ar.thumb.visible = !showTU;
+        if (showTU) {   // keep the fist upright and facing the table, whatever the arm does
+          a.updateMatrixWorld(true);
+          const hq = ar.hand.getWorldQuaternion(new THREE.Quaternion()), aq = a.getWorldQuaternion(new THREE.Quaternion());
+          ar.tu.quaternion.copy(hq.invert().multiply(aq));
+        }
       });
       const ty = (l ? -l[0] : Math.sin(t * .4 + i) * .25) * (e ? 1 - env * .7 : 1) + headY, tp = l ? -l[1] : 0;
       head.rotation.y = lerp(head.rotation.y, ty, k(8));
