@@ -194,7 +194,7 @@ function addCloth(B, body, z, off, mat) {
 
 // ---------- facial expressions (vertex displacement around rest-pose landmarks) ----------
 const FACE_GLSL = `
-uniform vec4 uE1; uniform vec4 uE2; uniform vec4 uEye; uniform vec4 uMou; uniform vec4 uS1; uniform vec4 uS2; uniform vec2 uLipK;
+uniform vec4 uE1; uniform vec4 uE2; uniform vec4 uEye; uniform vec4 uMou; uniform vec4 uS1; uniform vec4 uS2; uniform vec4 uLipK;
 vec3 faceDisp(vec3 p) {
   vec3 d = vec3(0.);
   float sd = p.x >= 0. ? 1. : -1., ax = abs(p.x);
@@ -213,6 +213,10 @@ vec3 faceDisp(vec3 p) {
   d += (p - nb) * uS2.x * .8 * gn;
   float lipB = exp(-pow(p.y - uMou.x, 2.) / (.009 * .009)) * exp(-pow(max(ax - uMou.z * .7, 0.), 2.) / (.01 * .01)) * smoothstep(uMou.y - .02, uMou.y, p.z);
   d += vec3(0., sign(p.y - uMou.x) * uLipK.x, uLipK.y) * uS2.y * lipB;
+  // tuck the lips in (z) and make them thinner (squeeze toward the parting line)
+  float lipV = exp(-pow(p.y - uMou.x, 2.) / (.016 * .016)) * exp(-pow(max(ax - uMou.z * .6, 0.), 2.) / (.012 * .012)) * smoothstep(uMou.y - .03, uMou.y - .005, p.z);
+  d.z -= uLipK.z * lipV;
+  d.y -= (p.y - uMou.x) * uLipK.w * lipV;
   vec3 cb = vec3(sd * .048, uEye.y - .03, uMou.y - .03);
   d += exp(-dot(p - cb, p - cb) / (.022 * .022)) * vec3(sd * .007, .002, .006) * uS2.z;
   // whole-mouth band: both lips move together, more toward the corners (smooth curve, no local bumps)
@@ -245,7 +249,7 @@ vec3 faceDisp(vec3 p) {
 `;
 function faceUniforms(B) {
   const m = B.lm;
-  return { uE1: { value: new THREE.Vector4() }, uE2: { value: new THREE.Vector4() }, uEye: { value: new THREE.Vector4(m.eye.x, m.eye.y, m.eye.z, 0) }, uMou: { value: new THREE.Vector4(m.mouth.x, m.mouth.y, m.mouth.z, 0) }, uS1: { value: new THREE.Vector4() }, uS2: { value: new THREE.Vector4(0, 0, 0, B.rest.neck_01.p.y + .03) }, uLipK: { value: new THREE.Vector2(.007, .01) } };
+  return { uE1: { value: new THREE.Vector4() }, uE2: { value: new THREE.Vector4() }, uEye: { value: new THREE.Vector4(m.eye.x, m.eye.y, m.eye.z, 0) }, uMou: { value: new THREE.Vector4(m.mouth.x, m.mouth.y, m.mouth.z, 0) }, uS1: { value: new THREE.Vector4() }, uS2: { value: new THREE.Vector4(0, 0, 0, B.rest.neck_01.p.y + .03) }, uLipK: { value: new THREE.Vector4(.007, .01, 0, 0) } };
 }
 function patchFace(sh, U, hasRest) {
   Object.assign(sh.uniforms, U);
@@ -464,7 +468,7 @@ export function buildHuman(a, g, opts = {}) {
   FU.uS1.value.set(FACE[0] + GB[0], FACE[1] + GB[1], FACE[2] + GB[2], FACE[3] + GB[3]);
   FU.uS2.value.x = ({ small: -.6, normal: 0, big: .7 }[a.nose] ?? 0) + GB[4];
   FU.uS2.value.y = (({ thin: -.8, normal: 0, full: 1 }[a.lips] ?? 0) + GB[5]);
-  if (a.body === 'f') FU.uLipK.value.set(.004, .005); // women keep the earlier lip shape
+  if (a.body === 'f') FU.uLipK.value.set(.004, .005, .011, .6); // women keep the earlier lip shape
   FU.uS2.value.z = (a.head === 'square' || a.head === 'heart' ? .6 : a.head === 'round' ? -.3 : 0) + GB[6];
   // eye colour: recolour the iris, keep the white
   if (eyes && a.eyeColor && a.eyeColor !== 'brown') {
