@@ -3,7 +3,7 @@ import { RoomHost } from './host.js';
 import { PokerScene } from './scene.js';
 import { PRESETS, OPTS, SKINS, COLORS, sanitize, randomAvatar, Preview, faceIcon, humansReady } from './avatar.js';
 import { bestHand } from './poker.js';
-import { unlock, play, isMuted, setMuted } from './sound.js';
+import { unlock, play, isMuted, setMuted, duck, isMusicOn, setMusic } from './sound.js';
 addEventListener('pointerdown', unlock); addEventListener('keydown', unlock);
 
 const $ = id => document.getElementById(id);
@@ -110,7 +110,7 @@ function enterGame(code) {
   $('lobby').classList.add('hidden'); $('game').classList.remove('hidden');
   $('roomCode').textContent = code;
   history.replaceState(null, '', location.pathname + location.search + '#' + code);
-  scene = new PokerScene($('view'), { onLook: (y, p) => conn?.send({ t: 'look', y: +y.toFixed(3), p: +p.toFixed(3) }), onSfx: (n, d, a) => play(n, d, a) });
+  scene = new PokerScene($('view'), { onLook: (y, p) => conn?.send({ t: 'look', y: +y.toFixed(3), p: +p.toFixed(3) }), onSfx: (n, d, a) => play(n, d, a), onFx: (k, d) => onFx(k, d) }); window.__scene = scene;
   updMute();
   lobErr('');
 }
@@ -131,11 +131,11 @@ function onMsg(m) {
 }
 
 // sounds derived from state changes
-const ACT_SFX = { '폴드': 'fold', '체크': 'check', '콜': 'chip', '벳': 'chip', '레이즈': 'chip', '올인': 'allin' };
+const ACT_SFX = { '체크': 'check', '올인': 'allin' };  // bets and calls are heard through the chips the scene moves
 function sfx(prev, next) {
   const ph = prev?.hand, nh = next?.hand;
   if (!nh) return;
-  if (!ph || ph.num !== nh.num) { play('shuffle'); return; }
+  if (!ph || ph.num !== nh.num) return;
   for (const [s, x] of Object.entries(nh.seats)) {
     const was = ph.seats[s]?.lastAction;
     if (x.lastAction && x.lastAction !== was && ACT_SFX[x.lastAction]) play(ACT_SFX[x.lastAction]);
@@ -149,12 +149,24 @@ function sfx(prev, next) {
 }
 function updMute() { const m = isMuted(); $('muteBtn').textContent = m ? '소리 꺼짐' : '소리 켜짐'; $('muteBtn').setAttribute('aria-pressed', m); }
 $('muteBtn').onclick = () => { setMuted(!isMuted()); updMute(); unlock(); play('pop'); };
+function updMusic() { const m = isMusicOn(); $('musicBtn').textContent = m ? '음악 켜짐' : '음악 꺼짐'; $('musicBtn').setAttribute('aria-pressed', m); }
+$('musicBtn').onclick = () => { unlock(); setMusic(!isMusicOn()); updMusic(); };
+updMusic();
 
 // reactions
 const REACT_LABEL = { laugh: '🤣 하하하!', thumbs: '👍 최고!', taunt: '😤 덤벼!', cry: '😭 흑흑…', point: '👉🤣 너 졌어 ㅋㅋ', yawn: '🥱 하암~ 지루해', shush: '🤫 쉿, 조용~', slowclap: '👏… 자알~ 했네', money: '💸 칩 잘 받을게~', shrug: '🤷 어쩌라고~', clap: '👏 짝짝짝!', wave: '👋 안녕~' };
 let bubbleT;
+// scene events: peeks are shown to the others, all-ins duck the music, board reveals update the HUD
+function onFx(k, d) {
+  if (k === 'peek') { conn?.send({ t: 'react', kind: 'peek' }); if (view?.hand) { peekedHand = view.hand.num; render(); } }
+  else if (k === 'allin') duck(.25, 2.5, d);
+  else if (k === 'suspense') duck(.4, 1.2, Math.max(0, d - 1.2));
+  else if (k === 'board') render();
+}
+let peekedHand = -1;
 function onReact(m) {
   const kind = String(m.kind), text = String(m.text || '');
+  if (kind === 'peek') { if (m.pid !== pid) scene?.react(m.pid, 'peek'); return; }
   if (m.pid === pid) {
     scene?.selfReact(kind);
     const b = $('myBubble'); b.textContent = '나: ' + (text || REACT_LABEL[kind] || ''); b.classList.remove('hidden');
@@ -240,7 +252,9 @@ function render() {
   if (!view) return;
   for (const p of view.players) p.avatar = avatars[p.id] || {};
   if (avatars[pid]?.skin) scene.setMySkin(avatars[pid].skin);
-  const h = view.hand;
+  const h0 = view.hand;
+  const shownBoard = h0 ? scene.shownBoard() : [];
+  const h = h0 ? { ...h0, board: h0.board.slice(0, shownBoard.length) } : null;
   const mine = view.players.find(p => p.id === pid);
   const isHost = hostPid === pid;
   $('hostStart').classList.toggle('hidden', !isHost);
@@ -252,7 +266,7 @@ function render() {
   const hsMe = h && mine ? h.seats[mine.seat] : null;
   let hi = [];
   if (h && h.results?.hands) { const w = h.results.pots[0]?.winners?.[0]; hi = h.results.hands[w]?.cards || []; }
-  else if (hsMe && !hsMe.folded && hsMe.hole[0] !== '??' && h.board.length >= 3) hi = bestHand([...hsMe.hole, ...h.board]).cards;
+  else if (hsMe && !hsMe.folded && hsMe.hole[0] !== '??' && h.board.length >= 3 && seen()) hi = bestHand([...hsMe.hole, ...h.board]).cards;
   scene.setHi(hi.filter(c => h.board.includes(c)));
   const slots = [];
   for (let i = 0; i < 5; i++) { const c = h?.board[i]; const el = c ? cardEl(c, 'bc') : Object.assign(document.createElement('div'), { className: 'bc empty' }); if (c && hi.includes(c)) el.classList.add('hi'); slots.push(el); }
@@ -262,9 +276,11 @@ function render() {
   const hs = h && mine ? h.seats[mine.seat] : null;
   $('myNick').textContent = me.nick + (isHost ? ' (방장)' : '');
   $('myChips').textContent = mine ? `${mine.chips.toLocaleString()} 칩` + (hs?.bet ? ` · 베팅 ${hs.bet}` : '') : '관전 중';
-  $('myCards').replaceChildren(...(hs && !hs.folded ? hs.hole : []).map(c => { const el = cardEl(c, 'bc'); if (hi.includes(c)) el.classList.add('hi'); return el; }));
+  // my cards stay face down until I look at them ("카드 보기")
+  $('myCards').replaceChildren(...(hs && !hs.folded ? hs.hole : []).map(c => { const el = cardEl(seen() ? c : '??', 'bc'); if (hi.includes(c)) el.classList.add('hi'); return el; }));
+  $('peekBtn').classList.toggle('hidden', !(hs && !hs.folded && h.stage !== 'showdown'));
   let hn = '';
-  if (hs && hs.hole.length === 2 && hs.hole[0] !== '??') {
+  if (hs && hs.hole.length === 2 && hs.hole[0] !== '??' && seen()) {
     if (h.board.length >= 3) hn = bestHand([...hs.hole, ...h.board]).name;
     else hn = hs.hole[0][0] === hs.hole[1][0] ? '포켓 페어' : '';
     if (hs.folded) hn = '폴드함';
@@ -297,7 +313,7 @@ function render() {
   $('log').replaceChildren(...view.log.slice(-8).map(t => Object.assign(document.createElement('div'), { textContent: t })));
   // showdown banner
   const b = $('banner');
-  if (h && h.results && h.results.pots.length) {
+  if (h && h.results && h.results.pots.length && h.board.length === h0.board.length) {
     b.replaceChildren();
     const main = h.results.pots[0];
     const names = s => view.players.find(p => p.seat === s)?.nick || '?';
@@ -349,9 +365,10 @@ addEventListener('keydown', e => {
   if (k === 'r' && view?.legal?.canRaise) $('bRaise').click();
   if (k === 'b') toggleBoard();
   if (e.key === ' ') { e.preventDefault(); setZoom(!zoomOn); }
+  if (k === 'v' && !e.repeat) peek(true);
   const rk = /^[0-9]$/.test(e.key) && ['shrug', 'laugh', 'thumbs', 'taunt', 'cry', 'point', 'yawn', 'shush', 'slowclap', 'money'][+e.key]; if (rk) sendReact(rk);
 });
-addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+addEventListener('keyup', e => { keys.delete(e.key.toLowerCase()); if (e.key.toLowerCase() === 'v') peek(false); });
 (function keyLoop() {
   requestAnimationFrame(keyLoop);
   if (!scene || !keys.size) return;
@@ -384,6 +401,14 @@ $('leave').onclick = () => {
 };
 $('avBtn').onclick = () => openAv();
 let zoomOn = false;
+// "카드 보기": hold to peek (or tap: a short look)
+const seen = () => view?.hand && (peekedHand === view.hand.num || view.hand.stage === 'showdown' || view.hand.tabled);
+let peekT = 0;
+function peek(on) { clearTimeout(peekT); scene?.setPeek(on); $('peekBtn').setAttribute('aria-pressed', on); }
+$('peekBtn').addEventListener('pointerdown', e => { e.preventDefault(); peek(true); $('peekBtn').dataset.t = performance.now(); });
+$('peekBtn').addEventListener('pointerup', () => { if (performance.now() - +$('peekBtn').dataset.t < 300) peekT = setTimeout(() => peek(false), 2200); else peek(false); });
+$('peekBtn').addEventListener('pointerleave', () => { if (performance.now() - +$('peekBtn').dataset.t >= 300) peek(false); });
+$('peekBtn').addEventListener('keydown', e => { if (e.key === 'Enter') { peek(true); peekT = setTimeout(() => peek(false), 2200); } });
 function setZoom(v) { zoomOn = v; scene?.setZoom(v); $('zoomBtn').setAttribute('aria-pressed', v); }
 $('zoomBtn').onclick = () => setZoom(!zoomOn);
 

@@ -223,18 +223,31 @@ export function act(t, seat, action) {
   return { ok: true };
 }
 
+// end of a betting round: bets go to the pot. With t.paced the next street waits for dealStreet()
+// (the host calls it after a pause, so the table can breathe: flop quick, river slow).
 function advance(t) {
   const h = t.hand;
+  if (h.pending) return;
   if (live(t).length <= 1) return finish(t);
   const actors = Object.keys(h.seats).map(Number).filter(s => canAct(t, s));
   for (const s in h.seats) { h.seats[s].bet = 0; h.seats[s].acted = false; h.seats[s].actedBet = -1; if (!h.seats[s].folded && !h.seats[s].allIn) h.seats[s].lastAction = ''; }
   h.currentBet = 0; h.minRaise = t.settings.bb;
+  if (actors.length <= 1) h.tabled = true; // nobody left to act: cards are turned face up, the board runs out
+  if (t.paced) { h.toAct = -1; h.pending = true; return; }
+  dealStreet(t);
+}
+export function dealStreet(t) {
+  const h = t.hand;
+  if (!h || h.stage === 'showdown') return;
+  h.pending = false;
+  if (live(t).length <= 1) return finish(t);
   const order = { preflop: 'flop', flop: 'turn', turn: 'river', river: 'showdown' };
   h.stage = order[h.stage];
   if (h.stage === 'flop') { h.deck.pop(); h.board.push(h.deck.pop(), h.deck.pop(), h.deck.pop()); }
   else if (h.stage === 'turn' || h.stage === 'river') { h.deck.pop(); h.board.push(h.deck.pop()); }
   if (h.stage === 'showdown') return finish(t);
-  if (actors.length <= 1) return advance(t); // run it out
+  const actors = Object.keys(h.seats).map(Number).filter(s => canAct(t, s));
+  if (actors.length <= 1) { h.tabled = true; if (t.paced) { h.toAct = -1; h.pending = true; return; } return dealStreet(t); } // run it out
   h.toAct = nextActor(t, t.dealerSeat);
   h.turnStarted = Date.now();
 }
@@ -334,7 +347,7 @@ export function viewFor(t, viewerId) {
   if (h) {
     const seats = {};
     for (const [s, x] of Object.entries(h.seats)) {
-      const showAll = h.results && h.results.shown[s];
+      const showAll = (h.results && h.results.shown[s]) || (h.tabled && !x.folded);
       seats[s] = {
         id: x.id, bet: x.bet, total: x.total, folded: x.folded, allIn: x.allIn, lastAction: x.lastAction,
         hole: (x.id === viewerId || showAll) ? x.hole : (x.folded ? [] : ['??', '??']),
@@ -343,7 +356,7 @@ export function viewFor(t, viewerId) {
     const pot = Object.values(h.seats).reduce((a, s) => a + s.total, 0);
     hand = {
       num: h.num, board: h.board, stage: h.stage, seats, sbSeat: h.sbSeat, bbSeat: h.bbSeat,
-      currentBet: h.currentBet, minRaise: h.minRaise, toAct: h.toAct, pot, turnStarted: h.turnStarted,
+      currentBet: h.currentBet, minRaise: h.minRaise, toAct: h.toAct, pot, turnStarted: h.turnStarted, pending: !!h.pending, tabled: !!h.tabled,
       results: h.results ? {
         pots: h.results.pots,
         hands: Object.fromEntries(Object.entries(h.results.hands).map(([s, v]) => [s, { name: v.name, cards: v.cards }])),

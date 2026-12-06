@@ -1,0 +1,15 @@
+import { chromium } from 'playwright-core';
+const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] });
+const ctx = await b.newContext({ viewport: { width: 700, height: 440 } });
+const mk = async () => { const p = await ctx.newPage(); p.on('pageerror', e => console.log('ERR', e.message)); await p.goto('http://localhost:8124/?net=local&ts=6'); return p; };
+const enter = p => p.waitForFunction(() => !document.getElementById('game').classList.contains('hidden'), null, {timeout:120000});
+const h = await mk(); await h.fill('#nick','a'); await h.click('#create'); await enter(h);
+const code = await h.textContent('#roomCode');
+const p2 = await mk(); await p2.fill('#nick','b'); await p2.fill('#jcode', code); await p2.click('#join'); await enter(p2); await p2.setViewportSize({ width: 200, height: 130 });
+await h.bringToFront(); await h.addStyleTag({ content: '.bottom,#log,.top,#toasts,#banner,.hint{visibility:hidden!important}' });
+await h.waitForFunction(() => !document.getElementById('hostStart').classList.contains('hidden'), null, {timeout:120000}); await h.evaluate(() => document.getElementById('hostStart').click());
+await h.waitForTimeout(12000);
+const st = () => h.evaluate(() => { const s = window.__scene, so = s.seatObjs[s.mySeat]; return JSON.stringify({ T: s.T.toFixed(1), dealEnd: s.dealEnd?.toFixed(1), peekOn: s.peekOn, peekA: s.peekA?.toFixed(2), can: s.canPeek(), n: so.cards.length, folded: so.folded, faceUp: so.faceUp }); });
+console.log(await st());
+await h.keyboard.down('v'); await h.waitForTimeout(5000); console.log(await st()); await h.screenshot({ path: '/tmp/pk.png' }); await h.keyboard.up('v');
+await b.close();

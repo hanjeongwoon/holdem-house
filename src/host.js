@@ -9,6 +9,7 @@ export class RoomHost {
     this.code = code;
     this.sendRaw = transportSend; // (key,msg)
     this.t = P.createTable(settings);
+    this.t.paced = true; // streets are dealt after a pause (see pace())
     this.keys = new Map();   // key -> pid
     this.watchers = new Map(); // pid -> {nick, avatar, chips, joined}
     this.banned = new Map();   // pid -> until
@@ -25,7 +26,7 @@ export class RoomHost {
   }
   load() { try { return JSON.parse(localStorage.getItem('khold-room-' + this.code)) || {}; } catch { return {}; } }
   save() { try { localStorage.setItem('khold-room-' + this.code, JSON.stringify({ posts: this.posts.slice(-200), lib: this.lib.slice(-60), settings: this.t.settings })); } catch { } }
-  destroy() { clearInterval(this.tick); clearInterval(this.lookTimer); clearTimeout(this.nextTimer); }
+  destroy() { clearInterval(this.tick); clearInterval(this.lookTimer); clearTimeout(this.nextTimer); clearTimeout(this.paceTimer); }
 
   send(key, msg) { this.sendRaw(key, msg); }
   each(fn) { for (const [k, pid] of this.keys) fn(k, pid); }
@@ -36,6 +37,25 @@ export class RoomHost {
     if (h && h.toAct >= 0) { const p = P.playerAt(this.t, h.toAct); turnLeft = (p && p.connected ? this.t.settings.turnSeconds : 2) * 1000 - (Date.now() - h.turnStarted); }
     const watchers = [...this.watchers.entries()].sort((a, b) => a[1].joined - b[1].joined).map(([id, w]) => ({ id, nick: w.nick }));
     this.each((k, pid) => this.send(k, { t: 'state', v: P.viewFor(this.t, pid), running: this.running, locked: !!this.started, host: this.hostPid, turnLeft, watchers }));
+    this.pace();
+  }
+  // Dealer rhythm: chips are gathered, then the next street comes. Flop quick, turn a beat, river a held breath.
+  // When everyone is all-in the hands are turned up and the board runs out slowly.
+  pace() {
+    const h = this.t.hand;
+    if (!h || !h.pending || h.stage === 'showdown' || this.paceTimer) return;
+    const run = h.tabled;
+    const ms = { preflop: run ? 2800 : 1500, flop: run ? 3600 : 2400, turn: run ? 4800 : 3000, river: run ? 4400 : 1200 }[h.stage] ?? 1500;
+    const num = h.num;
+    this.paceTimer = setTimeout(() => {
+      this.paceTimer = null;
+      const h2 = this.t.hand;
+      if (!h2 || h2.num !== num || !h2.pending) return;
+      P.dealStreet(this.t);
+      if (h2.toAct >= 0) h2.turnStarted = Date.now() + 900; // let the cards land first
+      this.pushState();
+      if (h2.stage === 'showdown') this.scheduleNext();
+    }, ms);
   }
   pushAvatars(key) {
     const avs = Object.fromEntries(Object.values(this.t.players).map(p => [p.id, p.avatar]));
@@ -122,9 +142,10 @@ export class RoomHost {
         break;
       case 'sitout': if (p) { p.sitOut = !!m.v; this.pushState(); this.maybeNext(); } break;
       case 'react': {
-        const kinds = ['laugh', 'thumbs', 'taunt', 'cry', 'point', 'yawn', 'shush', 'slowclap', 'money', 'shrug', 'clap', 'wave', 'say'];
-        if (!p || !kinds.includes(m.kind) || Date.now() - (this.lastReact[pid] || 0) < 900) return;
-        this.lastReact[pid] = Date.now();
+        const kinds = ['laugh', 'thumbs', 'taunt', 'cry', 'point', 'yawn', 'shush', 'slowclap', 'money', 'shrug', 'clap', 'wave', 'say', 'peek'];
+        if (!p || !kinds.includes(m.kind)) return;
+        if (m.kind === 'peek') { if (Date.now() - (this.lastPeek?.[pid] || 0) < 1500) return; (this.lastPeek ||= {})[pid] = Date.now(); }
+        else { if (Date.now() - (this.lastReact[pid] || 0) < 900) return; this.lastReact[pid] = Date.now(); }
         this.broadcast({ t: 'react', pid, kind: m.kind, text: clean(m.text, 30) });
         break;
       }
@@ -224,6 +245,8 @@ export class RoomHost {
     for (const p of Object.values(this.t.players)) { this.removeIfGone(p.id); if (p.toWatch && this.t.players[p.id]) this.toWatcher(p.id); }
     this.seatWatchers();
     if (P.startHand(this.t)) {
+      const h = this.t.hand, n = Object.keys(h.seats).length;
+      if (h.toAct >= 0) h.turnStarted = Date.now() + (n * 2 * .22 + .8) * 1000; // the dealer pitches the cards first
       this.pushState();
       if (this.t.hand.stage === 'showdown') this.scheduleNext();
     } else if (force) {

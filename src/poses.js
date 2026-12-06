@@ -114,6 +114,8 @@ export function poseFor({ st = 0, e = null, tau = 0, rc = null, rt = 9, look = n
       }
     }
   }
+  // first person: my own win/lose emotions never put a hand where my eyes are (hands on head, face-palm)
+  if (self && e && !(rc && rt < 3.2)) for (const k of ['l', 'r']) if (P[k].sp === 'head' || (P[k].sp === 'chest' && P[k].t[1] > .5)) P[k] = TABLE;
   // first person: lift my own gesturing hands into the camera's view
   if (self && rc && rt < 3.2 && ['thumbs', 'point', 'money', 'slowclap', 'shrug'].includes(rc)) for (const k of ['l', 'r']) if (P[k].sp === 'chest') P[k] = { ...P[k], t: [P[k].t[0] * .8, P[k].t[1] + .3, P[k].t[2] + .12] };
   return P;

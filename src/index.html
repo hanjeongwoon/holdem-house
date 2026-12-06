@@ -64,8 +64,8 @@ label{font-size:14px;color:var(--dim)}
 #boardBar .bc{width:50px;height:70px;font-size:20px}
 #boardBar .bc.empty{background:rgba(255,255,255,.06);border:2px dashed rgba(255,255,255,.18);box-shadow:none}
 .bc.hi{outline:3px solid var(--gold);outline-offset:1px;transform:translateY(-4px)}
-#zoomBtn{background:var(--panel);border:1px solid var(--line);border-radius:999px;font-size:14px}
-#zoomBtn[aria-pressed=true]{background:var(--gold);color:#1d1408}
+#zoomBtn,#peekBtn{background:var(--panel);border:1px solid var(--line);border-radius:999px;font-size:14px;touch-action:none;user-select:none;-webkit-user-select:none}
+#zoomBtn[aria-pressed=true],#peekBtn[aria-pressed=true]{background:var(--gold);color:#1d1408}
 .mc{width:30px;height:42px;border-radius:5px;background:#fbfaf6;color:#16161a;font-weight:700;font-size:13px;display:grid;place-items:center;line-height:1}
 .mc.r{color:#c8102e}
 .bottom{position:absolute;left:0;right:0;bottom:0;padding:10px 12px calc(12px + env(safe-area-inset-bottom));display:flex;gap:12px;align-items:end;justify-content:center;pointer-events:none;flex-wrap:wrap}
@@ -98,7 +98,7 @@ label{font-size:14px;color:var(--dim)}
 @keyframes fade{0%{opacity:0;transform:translateY(-6px)}8%{opacity:1;transform:none}85%{opacity:1}100%{opacity:0}}
 @media(prefers-reduced-motion:reduce){#toasts div{animation:none}}
 .hint{position:absolute;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));font-size:12px;color:var(--dim);pointer-events:none}
-@media(max-width:700px){#log{display:none}.hint{display:none}.bc{width:44px;height:64px;font-size:18px}#boardBar .bc{width:40px;height:56px;font-size:16px}#zoomBtn small{display:none}}
+@media(max-width:700px){#log{display:none}.hint{display:none}.bc{width:44px;height:64px;font-size:18px}#boardBar .bc{width:40px;height:56px;font-size:16px}#zoomBtn small,#peekBtn small{display:none}}
 
 /* board drawer */
 #boardPanel{position:absolute;top:0;right:0;bottom:0;width:min(380px,100%);background:#17120f;border-left:1px solid var(--line);display:flex;flex-direction:column;transform:translateX(100%);transition:transform .25s;z-index:5}
@@ -167,7 +167,7 @@ label{font-size:14px;color:var(--dim)}
   .boardRow{gap:6px}
   #boardBar{padding:5px;gap:4px}
   #boardBar .bc{width:36px;height:50px;font-size:14px;border-radius:6px}
-  #zoomBtn,#reactBtn{min-height:38px;padding:0 12px;font-size:13px}
+  #zoomBtn,#peekBtn,#reactBtn{min-height:38px;padding:0 12px;font-size:13px}
   .mine{padding:6px 10px;gap:8px;border-radius:16px}
   .mine .bc{width:38px;height:54px;font-size:16px}
   .mine .info{font-size:14px}
@@ -222,7 +222,7 @@ label{font-size:14px;color:var(--dim)}
       </div>
       <div class="err" id="lobErr" role="alert"></div>
       <p class="note">가상 칩으로만 하는 게임이에요. 방장의 브라우저가 방을 운영하니 방장이 창을 닫으면 방이 닫혀요. 같은 코드로 방장이 다시 들어오면 방이 다시 열려요. 게시판과 공유 외형은 방장 브라우저에 저장돼요.</p>
-      <p class="note" id="ver">버전 2026.12.05-17</p>
+      <p class="note" id="ver">버전 2026.12.06-18</p>
     </div>
   </div>
 </section>
@@ -238,6 +238,7 @@ label{font-size:14px;color:var(--dim)}
     <button class="chip" id="peopleBtn">참가자</button>
     <button class="chip" id="avBtn">외형</button>
     <button class="chip" id="muteBtn" aria-pressed="false">소리 켜짐</button>
+    <button class="chip" id="musicBtn" aria-pressed="true">음악 켜짐</button>
     <button class="chip" id="boardBtn">게시판<span id="unread" class="badge hidden">0</span></button>
     <button class="chip" id="leave">나가기</button>
   </div>
@@ -247,7 +248,8 @@ label{font-size:14px;color:var(--dim)}
   <div class="bottom">
     <div class="boardRow">
       <div id="boardBar" aria-label="공용 카드"></div>
-      <button class="ghost" id="zoomBtn" aria-pressed="false">카드 크게 보기 <small>Space</small></button>
+      <button class="ghost" id="peekBtn" aria-pressed="false">카드 보기 <small>V 누르고 있기</small></button>
+      <button class="ghost" id="zoomBtn" aria-pressed="false">자세히 보기 <small>Space</small></button>
       <button class="ghost" id="reactBtn" aria-expanded="false">리액션 <small>0~9</small></button>
     </div>
     <div class="mine">
@@ -296,7 +298,7 @@ label{font-size:14px;color:var(--dim)}
     <form id="sayForm" class="row"><input id="sayTxt" maxlength="30" placeholder="말풍선 직접 쓰기 (30자)" autocomplete="off"><button class="gold" type="submit" style="flex:0 0 auto">보내기</button></form>
   </div>
   <div id="myBubble" class="hidden"></div>
-  <div class="hint">드래그 또는 ←→↑↓ 로 고개 돌리기 · 더블클릭으로 정면 · Space 카드 크게 보기</div>
+  <div class="hint">드래그 또는 ←→↑↓ 로 고개 돌리기 · 더블클릭으로 정면 · Space 자세히 보기 · V 카드 보기</div>
 
   <aside id="boardPanel" aria-label="방 게시판">
     <div class="bhd"><h2>방 게시판</h2><button class="ghost" id="boardClose">닫기</button></div>
