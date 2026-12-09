@@ -82,7 +82,9 @@ function glowSprite(color, size, op = .8) {
 }
 
 // ---------- chips ----------
-const DENOMS = [[500, '#6a2fa8'], [100, '#1b1b1d'], [25, '#1d7f46'], [5, '#b5202a'], [1, '#e9e5da']];
+const DENOMS = [[25000, '#2f8fb5'], [5000, '#c23a7a'], [1000, '#d4a017'], [500, '#6a2fa8'], [100, '#1b1b1d'], [25, '#1d7f46'], [5, '#b5202a'], [1, '#e9e5da']];
+// how many chips an amount should look like: grows with the amount (in big blinds), so 10,000 looks clearly bigger than 1,000
+const chipCount = (amount, bb, cap) => Math.max(1, Math.min(cap, Math.round(3.2 * Math.pow(Math.max(1, amount / Math.max(1, bb)), .55))));
 const CHIP_R = .026, CHIP_H = .0062;
 const chipGeo = new THREE.CylinderGeometry(CHIP_R, CHIP_R, CHIP_H, 28);
 const chipMatCache = new Map();
@@ -117,8 +119,9 @@ function breakdown(amount, target = 26, cap = 90) {
 function chipPile(amount, layout = 'row', opts = {}) {
   const g = new THREE.Group(); g.userData.amount = amount;
   if (amount <= 0) return g;
-  const n = breakdown(amount, opts.target ?? (layout === 'pile' ? 40 : 24), opts.cap ?? (layout === 'pile' ? 140 : 90));
-  const cols = []; const H = opts.colH ?? 16;
+  const cap = opts.cap ?? (layout === 'pile' ? 220 : 170);
+  const n = breakdown(amount, chipCount(amount, opts.bb || 20, cap), cap);
+  const cols = []; const H = opts.colH ?? 20;
   DENOMS.forEach(([, c], i) => { let k = n[i]; while (k > 0) { cols.push([c, Math.min(H, k)]); k -= H; } });
   const pos = [], sp = CHIP_R * 2.15;
   if (layout === 'row') { const per = Math.max(2, Math.ceil(cols.length / 2)); cols.forEach((_, i) => pos.push([((i % per) - (per - 1) / 2) * sp, Math.floor(i / per) * sp])); }
@@ -339,6 +342,7 @@ export class PokerScene {
       this.resetTable();
     }
     this.view = view; this.myId = me;
+    const bb = view.settings?.bb || 20; if (bb !== this.bb) { this.bb = bb; for (const so of this.seatObjs) so.shown = -1; }   // blinds changed: restack
     const h = view.hand;
     this.players = players;
     // a new hand: clear the felt, the dealer pitches two cards to everyone, one at a time
@@ -362,14 +366,15 @@ export class PokerScene {
       if (emKey !== so.emKey) { so.emKey = emKey; so.emote = null; so.emoteAt = em ? this.T + (em.type === 'win' ? 4.2 : 1.4) : 0; so.emoteNext = em || null; }
       // name tag
       const acting = h && h.toAct === seat;
-      const tagKey = p ? [p.nick, p.chips, hs?.lastAction, acting, p.connected, h?.results?.hands?.[seat]?.name, seat === mySeat].join('|') : 'empty';
+      const chipsNow = p ? this.chipsShown(seat, p.chips) : 0;   // while the pot is being swept the tag keeps the old count
+      const tagKey = p ? [p.nick, chipsNow, hs?.lastAction, acting, p.connected, h?.results?.hands?.[seat]?.name, seat === mySeat].join('|') : 'empty';
       if (tagKey !== so.tagKey) {
         so.tagKey = tagKey;
         if (so.tag) so.g.remove(so.tag);
         so.tag = null;
         if (p && seat !== mySeat) {
           const res = h?.results?.hands?.[seat]?.name;
-          const lines = [{ t: p.nick + (p.connected ? '' : ' (나감)'), s: 50, b: true, c: acting ? '#ffd166' : '#fff' }, { t: `${p.chips.toLocaleString()} 칩`, s: 40, c: '#9fe0b5' }];
+          const lines = [{ t: p.nick + (p.connected ? '' : ' (나감)'), s: 50, b: true, c: acting ? '#ffd166' : '#fff' }, { t: `${chipsNow.toLocaleString()} 칩`, s: 40, c: '#9fe0b5' }];
           if (res) lines.push({ t: res, s: 40, c: '#ffd166', b: true }); else if (hs?.lastAction) lines.push({ t: hs.lastAction, s: 40, c: hs.lastAction === '올인' ? '#ff6b6b' : '#f4a6a6', b: hs.lastAction === '올인' });
           so.tag = textSprite(lines, { h: 70 * lines.length + 20, border: acting ? '#ffd166' : null, scale: .5 });
           so.tag.position.copy(this.polar(seat, SEAT_R - .02, 1.78 + .03 * lines.length));
@@ -383,7 +388,7 @@ export class PokerScene {
       const bet = hs ? hs.bet : 0;
       if (bet !== so.bet) this.betChanged(so, seat, so.bet, bet, hs);
       const showStack = p ? p.chips : 0;
-      if (!so.holdStack && showStack !== so.shown) this.setStack(so, seat, showStack);
+      if (!so.holdStack && !(h?.results && !this.paid && so.shown >= 0) && showStack !== so.shown) this.setStack(so, seat, showStack);
       // hole cards: folds go back to the dealer, tabled / shown hands are turned face up
       if (h && so.cards.length) {
         if (hs?.folded && !so.folded) { so.folded = true; this.muck(so, seat); }
@@ -414,7 +419,9 @@ export class PokerScene {
   resetTable() {
     this.tableG.clear(); this.board = []; this.burnG.clear(); this.tweens = []; this.dq = [];
     this.potG = null; this.pot = 0; this.potShown = 0; this.paid = false; this.peekT = 0;
-    for (const so of this.seatObjs) { so.cards = []; so.folded = false; so.faceUp = false; so.betG = null; so.bet = 0; so.act = null; so.holdStack = false; so.peek = null; }
+    for (const so of this.seatObjs) { so.cards = []; so.folded = false; so.faceUp = false; so.betG = null; so.bet = 0; so.act = null; so.holdStack = false; so.peek = null;
+      so.betChips = []; if (so.betLabel) { so.g.remove(so.betLabel); so.betLabel = null; }
+      so.stackG = null; so.shown = -1; }   // the clear took the stacks too: rebuild them below
   }
 
   dealHand(view) {
@@ -488,12 +495,13 @@ export class PokerScene {
     });
     if (river) this.onSfx('river', d - .2);
     if (river || slow) this.onFx('suspense', d + pause + fd);
+    this.boardDoneAt = this.T + d + pause + fd + (flop ? .32 : 0);   // payout waits for this
   }
 
   setStack(so, seat, amount) {
     if (so.stackG) this.tableG.remove(so.stackG);
     so.shown = amount;
-    so.stackG = chipPile(amount, 'row'); so.stackG.position.copy(this.stackSpot(seat)); so.stackG.rotation.y = -this.seatAngle(seat);
+    so.stackG = chipPile(amount, 'row', { bb: this.bb }); so.stackG.position.copy(this.stackSpot(seat)); so.stackG.rotation.y = -this.seatAngle(seat);
     this.tableG.add(so.stackG);
   }
   // a bet: the player's hand pushes chips from their stack out to the betting line
@@ -501,7 +509,7 @@ export class PokerScene {
     so.bet = bet;
     if (bet <= prev) return;               // a drop to 0 is handled by gather()
     const add = bet - prev, allIn = hs?.allIn;
-    const g = chipPile(add, 'pile', { target: allIn ? 40 : 10, cap: allIn ? 120 : 40, colH: allIn ? 14 : 8 });
+    const g = chipPile(add, 'pile', { bb: this.bb, cap: allIn ? 160 : 90, colH: allIn ? 16 : 10 });
     const from = this.stackSpot(seat), to = this.betSpot(seat).add(this.polar(seat, 0, 0, (Math.random() - .5) * .06)).setY(TABLE_Y);
     if (so.betG) to.copy(so.betG.position).add(V((Math.random() - .5) * .05, 0, (Math.random() - .5) * .05));
     g.position.copy(from); this.tableG.add(g);
@@ -531,7 +539,7 @@ export class PokerScene {
     this.pot = potNow;
     this.tween(.01, groups.length ? done : 0, () => { }, () => {
       if (prevPot) this.tableG.remove(prevPot);
-      this.potG = chipPile(potNow, 'pile'); this.potG.position.copy(POT_AT); this.tableG.add(this.potG);
+      this.potG = chipPile(potNow, 'pile', { bb: this.bb }); this.potG.position.copy(POT_AT); this.tableG.add(this.potG);
     });
     if (groups.length) this.onSfx('chipCollect', delay + .3);
   }
@@ -541,13 +549,16 @@ export class PokerScene {
     const share = {}; for (const p of h.results.pots) for (const w of p.winners) share[w] = (share[w] || 0) + Math.floor(p.amount / p.winners.length);
     // bets still out on the felt (everyone folded) join the pot first
     const loose = []; this.seatObjs.forEach(so => { if (so.betChips?.length) loose.push(...so.betChips); so.betChips = []; if (so.betLabel) { so.g.remove(so.betLabel); so.betLabel = null; } });
-    const t0 = h.results.hands && Object.keys(h.results.hands).length ? 1.6 : .7;
+    // a run-out decides the pot while the last card is still turning: wait for it, and hold the emotions too
+    const wait = Math.max(0, (this.boardDoneAt || 0) - this.T);
+    this.seatObjs.forEach(so => { if (so.emoteAt) so.emoteAt += wait; });
+    const t0 = wait + (h.results.hands && Object.keys(h.results.hands).length ? 1.6 : .7);
     loose.forEach(g => { const f = g.position.clone(); this.tween(.5, .2, p => g.position.lerpVectors(f, POT_AT, easeIO(p)), () => this.tableG.remove(g)); });
     if (this.potG) { const pg = this.potG; this.tween(.01, t0, () => { }, () => this.tableG.remove(pg)); this.potG = null; }
     winners.forEach((w, k) => {
       const so = this.seatObjs[w]; if (!so) return;
       so.holdStack = true;                         // keep the old stack until the chips arrive
-      const g = chipPile(share[w] || 0, 'pile', { target: 30 }); g.position.copy(POT_AT); g.visible = false; this.tableG.add(g);
+      const g = chipPile(share[w] || 0, 'pile', { bb: this.bb }); g.position.copy(POT_AT); g.visible = false; this.tableG.add(g);
       const near = this.polar(w, .78, TABLE_Y), home = this.stackSpot(w);
       const d0 = t0 + k * .25;
       this.dealerDo('push', near, d0, .7);
@@ -555,7 +566,7 @@ export class PokerScene {
       this.onSfx('chipPush', d0 + .1);
       const tRake = d0 + .9;
       this.tween(.01, tRake, () => { }, () => { so.act = { kind: 'rake', t0: this.T, dur: 1.5, from: near, to: home, g }; this.onSfx('sweep', .35); });
-      this.tween(.8, tRake + .45, p => g.position.lerpVectors(near, home, easeIO(p)), () => { this.tableG.remove(g); so.holdStack = false; so.shown = -1; this.update(this.view, this.myId); });
+      this.tween(.8, tRake + .45, p => g.position.lerpVectors(near, home, easeIO(p)), () => { this.tableG.remove(g); so.holdStack = false; so.shown = -1; this.update(this.view, this.myId); this.onFx('board', 0); });
     });
     this.potShown = 0;
   }
@@ -620,6 +631,7 @@ export class PokerScene {
   shownBoard() { const out = []; for (const c of this.board) { if (!c.userData.up) break; out.push(c.userData.card); } return out; }
   // "카드 보기": cup both hands over my cards and lift the near edges
   setPeek(v) { this.peekOn = !!v; }
+  chipsShown(seat, chips) { const so = this.seatObjs[seat]; return so && so.shown >= 0 && (so.holdStack || (this.view?.hand?.results && !this.paid)) ? so.shown : chips; }
   canPeek() { const so = this.seatObjs[this.mySeat]; return !!(so && so.cards.length === 2 && !so.folded && !so.faceUp && this.T > (this.dealEnd || 0)); }
 
   // arm target for a point on the table, in the avatar's own frame

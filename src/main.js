@@ -164,6 +164,8 @@ function onFx(k, d) {
   else if (k === 'board') render();
 }
 let peekedHand = -1;
+let tableSettled = true;
+function settled() { const h = view?.hand; if (!h || !scene) return true; return scene.T > (scene.dealEnd || 0) && scene.shownBoard().length >= h.board.length; }
 function onReact(m) {
   const kind = String(m.kind), text = String(m.text || '');
   if (kind === 'peek') { if (m.pid !== pid) scene?.react(m.pid, 'peek'); return; }
@@ -275,7 +277,7 @@ function render() {
   // my panel
   const hs = h && mine ? h.seats[mine.seat] : null;
   $('myNick').textContent = me.nick + (isHost ? ' (방장)' : '');
-  $('myChips').textContent = mine ? `${mine.chips.toLocaleString()} 칩` + (hs?.bet ? ` · 베팅 ${hs.bet}` : '') : '관전 중';
+  $('myChips').textContent = mine ? `${scene.chipsShown(mine.seat, mine.chips).toLocaleString()} 칩` + (hs?.bet ? ` · 베팅 ${hs.bet}` : '') : '관전 중';
   // my cards stay face down until I look at them ("카드 보기")
   $('myCards').replaceChildren(...(hs && !hs.folded ? hs.hole : []).map(c => { const el = cardEl(seen() ? c : '??', 'bc'); if (hi.includes(c)) el.classList.add('hi'); return el; }));
   $('peekBtn').classList.toggle('hidden', !(hs && !hs.folded && h.stage !== 'showdown'));
@@ -287,7 +289,9 @@ function render() {
   }
   $('myHand').textContent = hn;
   // actions
-  const la = view.legal;
+  // the buttons come up once the dealer is done: your cards have landed and every board card is turned
+  tableSettled = settled();
+  const la = tableSettled ? view.legal : null;
   $('acts').classList.toggle('hidden', !la);
   if (la) {
     $('bCall').textContent = la.canCheck ? '체크 (C)' : `콜 ${la.toCall.toLocaleString()} (C)`;
@@ -342,12 +346,13 @@ document.querySelectorAll('[data-r]').forEach(bt => bt.onclick = () => {
   const v = Math.max(la.minRaiseTo, Math.min(la.maxRaiseTo, map[bt.dataset.r]));
   $('rNum').value = $('rSlider').value = v; updRaiseLabel();
 });
-const act = (type, amount) => { if (view?.legal) conn.send({ t: 'act', type, amount }); };
+const act = (type, amount) => { if (view?.legal && tableSettled) conn.send({ t: 'act', type, amount }); };
 $('bFold').onclick = () => act('fold');
 $('bCall').onclick = () => act(view.legal.canCheck ? 'check' : 'call');
 $('bRaise').onclick = () => act('raise', +$('rNum').value);
 
 setInterval(() => {
+  if (view && settled() !== tableSettled) render();
   if (!view?.hand || view.hand.toAct < 0) return;
   const left = turnLeft - (performance.now() - stateAt);
   $('timerBar').style.width = Math.max(0, Math.min(100, left / (view.settings.turnSeconds * 10))) + '%';

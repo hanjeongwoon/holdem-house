@@ -52,9 +52,9 @@ export class RoomHost {
       const h2 = this.t.hand;
       if (!h2 || h2.num !== num || !h2.pending) return;
       P.dealStreet(this.t);
-      if (h2.toAct >= 0) h2.turnStarted = Date.now() + 900; // let the cards land first
+      if (h2.toAct >= 0) h2.turnStarted = Date.now() + ({ flop: 2000, turn: 1600, river: 2400 }[h2.stage] ?? 1500); // the clock starts once the dealer has turned the card(s)
       this.pushState();
-      if (h2.stage === 'showdown') this.scheduleNext();
+      if (h2.stage === 'showdown') this.scheduleNext(3200); // the last card is still being turned when the pot is decided
     }, ms);
   }
   pushAvatars(key) {
@@ -190,13 +190,8 @@ export class RoomHost {
       case 'pause': if (pid === this.hostPid) { this.running = false; this.pushState(); } break;
       case 'settings':
         if (pid !== this.hostPid) return;
-        if (!this.t.hand || this.t.hand.stage === 'showdown') {
-          const s = this.t.settings;
-          const bb = Math.max(2, Math.min(100000, Math.floor(+m.bb || s.bb)));
-          s.bb = bb; s.sb = Math.max(1, Math.min(bb, Math.floor(+m.sb || Math.floor(bb / 2)))); s.startChips = Math.max(bb * 10, Math.min(1e6, Math.floor(+m.startChips || s.startChips)));
-          s.turnSeconds = Math.max(10, Math.min(120, Math.floor(+m.turnSeconds || s.turnSeconds)));
-          this.toast(`설정 변경: 블라인드 ${s.sb}/${s.bb}, 시작 칩 ${s.startChips}`); this.save(); this.pushState();
-        }
+        if (!this.t.hand || this.t.hand.stage === 'showdown') this.applySettings(m);
+        else { this.pendingSettings = m; this.toast('설정은 이번 핸드가 끝나면 적용돼요'); }
         break;
     }
   }
@@ -233,15 +228,33 @@ export class RoomHost {
     if (this.t.hand.stage === 'showdown') this.scheduleNext();
   }
 
-  scheduleNext() {
+  scheduleNext(extra = 0) {
     clearTimeout(this.nextTimer);
-    this.nextTimer = setTimeout(() => { this.nextTimer = null; this.maybeNext(); }, 7000);
+    this.nextTimer = setTimeout(() => { this.nextTimer = null; this.maybeNext(); }, 7000 + extra);
+  }
+
+  // blinds / start chips / timer. A new start-chip amount also resets the stacks of everyone who still has the old
+  // starting stack (before the first hand that is everyone), so the chips on the table always match the setting.
+  applySettings(m) {
+    const s = this.t.settings, old = s.startChips;
+    const bb = Math.max(2, Math.min(100000, Math.floor(+m.bb || s.bb)));
+    s.bb = bb; s.sb = Math.max(1, Math.min(bb, Math.floor(+m.sb || Math.floor(bb / 2)))); s.startChips = Math.max(bb * 10, Math.min(1e6, Math.floor(+m.startChips || s.startChips)));
+    s.turnSeconds = Math.max(10, Math.min(120, Math.floor(+m.turnSeconds || s.turnSeconds)));
+    let reset = 0;
+    if (s.startChips !== old) {
+      for (const p of Object.values(this.t.players)) if (!this.started || p.chips === old) { if (p.chips !== s.startChips) reset++; p.chips = s.startChips; }
+      for (const w of this.watchers.values()) if (!this.started || w.chips === old) w.chips = s.startChips;
+    }
+    const f = n => n.toLocaleString();
+    this.toast(`설정 변경: 블라인드 ${f(s.sb)}/${f(s.bb)}, 시작 칩 ${f(s.startChips)}` + (reset ? ` · ${reset}명의 칩을 ${f(s.startChips)}으로 맞췄어요` : ''));
+    this.save(); this.pushState();
   }
 
   maybeNext(force) {
     if (!this.running || this.nextTimer) return;
     const h = this.t.hand;
     if (h && h.stage !== 'showdown') return;
+    if (this.pendingSettings) { const m = this.pendingSettings; this.pendingSettings = null; this.applySettings(m); }
     for (const p of Object.values(this.t.players)) { this.removeIfGone(p.id); if (p.toWatch && this.t.players[p.id]) this.toWatcher(p.id); }
     this.seatWatchers();
     if (P.startHand(this.t)) {
