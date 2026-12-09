@@ -259,7 +259,7 @@ export class RoomHost {
     this.seatWatchers();
     if (P.startHand(this.t)) {
       const h = this.t.hand, n = Object.keys(h.seats).length;
-      if (h.toAct >= 0) h.turnStarted = Date.now() + (n * 2 * .22 + .8) * 1000; // the dealer pitches the cards first
+      if (h.toAct >= 0) h.turnStarted = Date.now() + (n * 2 * .3 + 1.1) * 1000; // the dealer pitches the cards first
       this.pushState();
       if (this.t.hand.stage === 'showdown') this.scheduleNext();
     } else if (force) {

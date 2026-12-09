@@ -75,15 +75,10 @@ export function createTable(settings = {}) {
 export function seatOf(t, id) { return t.players[id]?.seat ?? -1; }
 export function playerAt(t, seat) { return Object.values(t.players).find(p => p.seat === seat); }
 export function freeSeat(t) {
-  // spread players around the table: pick the free seat farthest from everyone
+  // every other seat first, so two or three players sit spread out around the dealer
   const taken = Object.values(t.players).map(p => p.seat);
-  let best = -1, bestD = -1;
-  for (const s of [0, 3, 2, 5, 4, 1]) {
-    if (taken.includes(s)) continue;
-    const d = taken.length ? Math.min(...taken.map(o => Math.min((s - o + MAX_SEATS) % MAX_SEATS, (o - s + MAX_SEATS) % MAX_SEATS))) : 9;
-    if (d > bestD) { bestD = d; best = s; }
-  }
-  return best;
+  for (const s of [0, 2, 4, 1, 3, 5]) if (!taken.includes(s)) return s;
+  return -1;
 }
 
 function nextSeat(from, pred) {

@@ -3,13 +3,21 @@ import * as THREE from 'three';
 import { buildAvatar, avatarKey } from './avatar.js';
 import { poseFor } from './poses.js';
 
-const TABLE_Y = .76, FELT_R = 1.22, SEAT_R = 1.86, AV_R = 1.64, EYE_Y = 1.36, MAX = 6, NS = 7;
+const TABLE_Y = .76, FELT_R = 1.22, SEAT_R = 1.86, AV_R = 1.64, EYE_Y = 1.36, MAX = 6;
+// the dealer sits right at the rail (like a poker-room dealer) so the hands work on the felt; to reach the board
+// he comes half up off the stool and leans over
+const DEALER_R = 1.45, DEALER_LEAN = .3, DEALER_SIT = 1;
+const REACH_POSE = { lean: .6, sit: .6, rise: 0, back: .1 };
+const SEAT_DEG = [0, 52, 102, 146, 236, 298];   // by seat order from mine; the dealer is at 180
 const SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' };
 const RANK = r => r === 'T' ? '10' : r;
 const HOLE = [.15, .21], BOARD = [.17, .238];           // card sizes (w, h)
-const POT_AT = new THREE.Vector3(0, TABLE_Y, -.3);       // pot: just past the board, from my point of view
+// the board is laid out in front of the dealer, within reach of his hands (as on a real oval table); the pot sits
+// between the board and the middle of the table
+const BOARD_Z = -.66, POT_AT = new THREE.Vector3(0, TABLE_Y, -.22);
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const TS = Math.min(8, +new URLSearchParams(location.search).get('ts') || 1);   // test-only time scale (slow software rendering)
+const PITCH = { hold: .2 };   // how long a card rides in the dealer's hand before it is let go
 const ease = p => 1 - (1 - p) ** 3, easeIO = p => p < .5 ? 4 * p * p * p : 1 - (-2 * p + 2) ** 3 / 2;
 
 // ---------- cards ----------
@@ -244,10 +252,9 @@ export class PokerScene {
       const ra = new THREE.Mesh(new THREE.TorusGeometry(1.0, .07, 10, 40), new THREE.MeshStandardMaterial({ color: 0x1a0d07 })); ra.rotation.x = Math.PI / 2; ra.position.y = .77; g.add(ra);
       const lp = glowSprite(0xffd9a0, 2.6, .55); lp.position.y = 2.2; g.add(lp);
       const pool = glowSprite(0x2f9a5a, 2.2, .35); pool.position.y = .8; g.add(pool);
-      for (let k = 0; k < n; k++) {
-        const a = k / n * Math.PI * 2 + x, p = new THREE.Group(); p.position.set(Math.sin(a) * 1.35, 0, Math.cos(a) * 1.35); g.add(p);
-        const body = new THREE.Mesh(new THREE.CapsuleGeometry(.2, .55, 4, 10), silM); body.position.y = .95; p.add(body);
-        const head = new THREE.Mesh(new THREE.SphereGeometry(.11, 12, 10), silM); head.position.y = 1.5; p.add(head);
+      for (let k = 0; k < n; k++) {   // empty chairs only: the only person working in the room is our dealer
+        const a = k / n * Math.PI * 2 + x, ch = new THREE.Mesh(new THREE.BoxGeometry(.42, .9, .08), silM);
+        ch.position.set(Math.sin(a) * 1.4, .45, Math.cos(a) * 1.4); ch.rotation.y = a; g.add(ch);
       }
     }
     // pendant lamp over our table
@@ -289,9 +296,10 @@ export class PokerScene {
     }
   }
 
-  // ---- geometry: my seat is always at the near side (+Z); the dealer sits in the gap of the 7th slot
-  seatAngle(seat) { const ref = this.mySeat < 0 ? 0 : this.mySeat, rel = (seat - ref + MAX) % MAX; return [0, 1, 2, 4, 5, 6][rel] * Math.PI * 2 / NS + (this.mySeat < 0 ? Math.PI : 0); }
-  dealerAngle() { return 3 * Math.PI * 2 / NS + (this.mySeat < 0 ? Math.PI : 0); }
+  // ---- geometry: I always sit at the near side (+Z) and the one dealer stands straight across, in the middle of the
+  // seats; the others keep their order around the table (three on the left of the dealer, two on the right)
+  seatAngle(seat) { const ref = this.mySeat < 0 ? 0 : this.mySeat, rel = (seat - ref + MAX) % MAX; return SEAT_DEG[rel] * Math.PI / 180; }
+  dealerAngle() { return Math.PI; }
   polarA(a, r, y = 0, tang = 0) {
     const v = V(-Math.sin(a) * r, y, Math.cos(a) * r);
     if (tang) v.add(V(-Math.cos(a) * tang, 0, -Math.sin(a) * tang));
@@ -302,7 +310,7 @@ export class PokerScene {
   holeSpot(seat, i) { const me = seat === this.mySeat; return this.polar(seat, me ? 1.06 : .99, TABLE_Y + .001 + i * .0012, (i - .5) * (me ? .17 : .1)); }
   stackSpot(seat) { return this.polar(seat, 1.03, TABLE_Y, -.3); }
   betSpot(seat) { return this.polar(seat, .8, TABLE_Y, -.08); }
-  boardSpot(i) { return V((i - 2) * (BOARD[0] + .022), TABLE_Y + .001, .12); }
+  boardSpot(i) { return V((i - 2) * (BOARD[0] + .022), TABLE_Y + .001, BOARD_Z); }
   dealerHand() { return this.polarA(this.dealerAngle(), 1.04, TABLE_Y + .03, .1); }
 
   placeFixed() {
@@ -311,24 +319,41 @@ export class PokerScene {
       c.visible = i !== this.mySeat;
     }
     const da = this.dealerAngle();
-    this.dealer.position.copy(this.polarA(da, 1.5)); this.dealer.rotation.y = -da + Math.PI;
-    this.deck.position.copy(this.polarA(da, 1.06, TABLE_Y + .011, .16)); this.deck.rotation.y = -da;
-    this.burnG.position.copy(this.polarA(da, .98, TABLE_Y + .001, -.24)); this.burnG.rotation.y = -da;
+    this.dealer.position.copy(this.polarA(da, DEALER_R)); this.dealer.rotation.y = -da + Math.PI;   // seated close, like a poker-room dealer, so the hands work on the felt
+    this.deck.position.copy(this.polarA(da, 1.02, TABLE_Y + .011, .14)); this.deck.rotation.y = -da;
+    this.burnG.position.copy(this.polarA(da, .98, TABLE_Y + .001, -.26)); this.burnG.rotation.y = -da;
   }
 
   setLooks(l) { this.looks = l || {}; }
 
   // ---- tween helper ----
   tween(dur, delay, fn, done) { const tw = { t: -delay, dur, fn, done }; this.tweens.push(tw); return tw; }
-  // card sliding from the dealer's hand across the felt, spinning a little
+  // where the dealer's right hand is right now (the card rides in it until it is let go)
+  dealerPalm() {
+    const b = this.dealer.userData.rig?.bones?.hand_r;
+    if (!b) return this.dealerHand();
+    const p = b.getWorldPosition(V()); p.y = Math.max(TABLE_Y + .012, p.y - .03); return p;
+  }
+  // a pitch, as a dealer does it: the right hand thumbs the top card off the deck, carries it a short way toward the
+  // player low over the felt and lets go; the card slides the rest of the way, slowing down, with a quarter turn.
+  // `delay` is when the card leaves the hand.
   pitchCard(card, to, rotY, delay, dur = .38, after) {
-    const from = this.dealerHand(), r0 = card.rotation.y + 2.2;
-    card.visible = false; card.position.copy(from);
-    this.tween(dur, delay, p => {
-      card.visible = true; const e = ease(p);
-      card.position.lerpVectors(from, to, e); card.position.y += Math.sin(p * Math.PI) * .035;
-      card.rotation.y = r0 + (rotY - r0) * e;
+    const r0 = -this.dealerAngle() + Math.PI / 2;   // held crosswise in the hand
+    const hold = PITCH.hold;
+    card.visible = false;
+    let from = null;
+    this.tween(hold, Math.max(0, delay - hold), p => {   // in the hand
+      card.visible = true; card.position.copy(this.dealerPalm()); card.rotation.y = r0;
+    }, () => { from = card.position.clone(); });
+    const dist = this.dealerHand().distanceTo(to), slide = Math.max(dur, .26 + dist * .22);
+    this.tween(slide, delay, p => {
+      if (!from) from = this.dealerPalm();
+      card.visible = true; const e = 1 - (1 - p) ** 2.6;   // fast off the hand, then friction
+      card.position.lerpVectors(from, to, e);
+      card.position.y = to.y + (from.y - to.y) * Math.max(0, 1 - p * 4) + Math.sin(Math.min(1, p * 3) * Math.PI) * .006;
+      card.rotation.y = r0 + (rotY - r0) * Math.min(1, e * 1.15);
     }, after);
+    this.dealerDo('pitch', to, delay - hold, hold + .2);
   }
   dealerDo(kind, at, delay = 0, dur = .4) { this.dq.push({ kind, at: at.clone(), t0: this.T + delay, dur }); }
 
@@ -428,7 +453,7 @@ export class PokerScene {
     const h = view.hand;
     const seats = Object.keys(h.seats).map(Number);
     const order = seats.sort((a, b) => ((a - view.dealerSeat + 5) % 6) - ((b - view.dealerSeat + 5) % 6));
-    const gap = .22, base = .45;
+    const gap = .3, base = .6;
     this.dealerDo('shuffle', this.dealerHand(), 0, .4); this.onSfx('shuffle', 0);
     for (let r = 0; r < 2; r++) order.forEach((seat, k) => {
       const so = this.seatObjs[seat], hs = h.seats[seat];
@@ -440,7 +465,6 @@ export class PokerScene {
       this.tableG.add(card); so.cards[r] = card;
       const d = base + (r * order.length + k) * gap;
       this.pitchCard(card, spot, rotY, d);
-      this.dealerDo('pitch', spot, d - .12, .3);
       this.onSfx('card', d);
     });
     this.dealEnd = this.T + base + order.length * 2 * gap + .4;
@@ -471,7 +495,7 @@ export class PokerScene {
     // burn
     const burn = flatCard('??', BOARD); burn.rotation.order = 'YXZ'; burn.rotation.z = Math.PI; this.tableG.add(burn);
     const bto = this.burnG.position.clone().add(V(0, .002 + this.burnG.children.length * .001, 0));
-    this.pitchCard(burn, bto, -this.dealerAngle() + .3, d, .3); this.dealerDo('pitch', bto, d - .1, .3); this.onSfx('card', d);
+    this.pitchCard(burn, bto, -this.dealerAngle() + .3, d, .3); this.onSfx('card', d);
     d += .35;
     const cards = [];
     for (let i = 0; i < n; i++) {
@@ -479,19 +503,33 @@ export class PokerScene {
       this.tableG.add(c); this.board.push(c); cards.push(c);
       const spot = this.boardSpot(idx);
       // the flop comes out as one face-down stack and is spread; turn and river slide out one at a time
-      this.pitchCard(c, flop ? this.boardSpot(0) : spot, 0, d + (flop ? i * .04 : 0), .36, flop ? () => { const f = c.position.clone(); this.tween(.28, .08, p => c.position.lerpVectors(f, spot, ease(p))); } : null);
-      this.dealerDo('pitch', spot, d - .1, .32); this.onSfx('card', d + (flop ? i * .04 : 0));
+      const pre = spot.clone().add(V(-BOARD[0], 0, 0));   // face down one card-width over: the roll lands it on its spot
+      if (!flop) { this.pitchCard(c, pre, 0, d, .36); this.onSfx('card', d); continue; }
+      // the flop goes out as one face-down stack of three, and the dealer spreads it with the fingertips
+      const stackAt = this.boardSpot(0).add(V(-BOARD[0], 0, 0));
+      if (!i) { this.pitchCard(c, stackAt, 0, d, .36); this.onSfx('card', d); continue; }
+      c.visible = false; const lead = cards[0];
+      this.tween(PITCH.hold + .62, d - PITCH.hold, () => { c.visible = lead.visible; c.position.copy(lead.position); c.position.y += i * .0009; c.rotation.y = lead.rotation.y; });
+      this.tween(.34, d + .62 + i * .06, p => { c.visible = true; c.position.lerpVectors(stackAt, pre, easeIO(p)); c.position.y = TABLE_Y + .001 + i * .0009 * (1 - p); c.rotation.y = 0; });
+      this.dealerDo('spread', pre, d + .6 + i * .06, .42);
     }
-    d += flop ? .75 : .42;
+    d += flop ? 1.15 : .45;
     // turning them face up: flop quick, turn with a beat, the river slowly (and slower still when all-in)
     const fd = flop ? .3 : river ? (slow ? 1.4 : 1.0) : (slow ? .8 : .5);
     const pause = flop ? 0 : river ? (slow ? .9 : .5) : (slow ? .5 : .25);
     cards.forEach((c, i) => {
       const t0 = d + pause + i * (flop ? .16 : 0);
-      this.dealerDo('flip', this.boardSpot(start + i), t0 - .05, fd + .1);
-      this.tween(fd, t0, p => { const e = river ? easeIO(p) : ease(p); c.rotation.z = Math.PI * (1 - e); c.position.y = TABLE_Y + .001 + Math.sin(p * Math.PI) * (river ? .05 : .035); },
-        () => { c.userData.up = true; this.onFx('board', 0); });
-      this.onSfx('flip', t0 + fd * .5);
+      // the card is rolled over its long edge, so it comes to rest one card-width over, on its spot
+      const spot = this.boardSpot(start + i), hw = BOARD[0] / 2, pivot = spot.clone().add(V(-hw, 0, 0));
+      const a = { kind: 'flip', at: spot.clone(), t0: this.T + t0 - .12, dur: fd + .18, card: c, pivot };
+      this.tween(.01, t0 - .12, () => { }, () => this.dq.push(a));
+      this.tween(fd, t0, p => {
+        const e = river ? easeIO(p) : (p < .5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2);
+        const th = Math.PI * (1 - e);                     // pi: face down, 0: face up
+        c.rotation.z = th;
+        c.position.set(pivot.x + hw * Math.cos(th), TABLE_Y + .001 + hw * Math.sin(th), spot.z);
+      }, () => { c.position.copy(spot); c.rotation.z = 0; c.userData.up = true; this.onFx('board', 0); });
+      this.onSfx('flip', t0 + fd * .55);
     });
     if (river) this.onSfx('river', d - .2);
     if (river || slow) this.onFx('suspense', d + pause + fd);
@@ -646,7 +684,7 @@ export class PokerScene {
   dealerPose(t) {
     const av = this.dealer, R = av.userData.rig;
     if (!R) return;
-    const P = { shrug: 0, face: { sl: .2, sr: .2 }, sitSpeed: 8, sit: 0, lean: .3, rise: 0, back: 0, yaw: 0, pitch: .3, roll: 0, sway: 0, speed: 10 };
+    const P = { shrug: 0, face: { sl: .2, sr: .2 }, sitSpeed: 8, sit: DEALER_SIT, lean: DEALER_LEAN, rise: 0, back: 0, yaw: 0, pitch: .3, roll: 0, sway: 0, speed: 10 };
     const deck = this.deck.position.clone();
     P.l = this.reach(av, 'l', deck.clone().add(this.polarA(this.dealerAngle(), .02, 0, .02)), { curl: .45, dy: .06, f: [-.3, -.3, 1] });
     P.r = this.reach(av, 'r', this.polarA(this.dealerAngle(), 1.12, TABLE_Y, -.14), { curl: .3, dy: .07 });
@@ -658,17 +696,31 @@ export class PokerScene {
     if (a) {
       const p = (t - a.t0) / a.dur;
       const [y, pi] = this.lookAt(av, a.at); P.yaw = y; P.pitch = pi * .8;
-      if (a.kind === 'pitch') { // a flick from the deck toward the target
-        const reach = this.deck.position.clone().lerp(a.at, .18 + .25 * Math.sin(p * Math.PI));
-        P.r = this.reach(av, 'r', reach, { curl: .15, dy: .05, speed: 22, f: [0, -.2, 1] });
+      if (a.kind === 'pitch') {
+        // thumb the top card off the deck, carry it forward low over the felt, let go with a small flick, come back
+        const top = this.deck.position.clone().add(V(0, .02, 0));
+        const out = this.deck.position.clone().lerp(a.at, .22).setY(TABLE_Y + .02);
+        const hold = PITCH.hold / a.dur;
+        let w;
+        if (p < hold * .35) w = top;
+        else if (p < hold) w = top.clone().lerp(out, easeIO((p - hold * .35) / (hold * .65)));
+        else w = out.clone().lerp(top, easeIO((p - hold) / (1 - hold)) * .8).add(V(0, .015 * Math.sin((p - hold) / (1 - hold) * Math.PI), 0));
+        P.r = this.reach(av, 'r', w, { curl: .2, dy: .03, speed: 26, f: [0, -.35, 1] });
+        P.yaw *= .6;
       } else if (a.kind === 'flip') {
-        P.r = this.reach(av, 'r', a.at.clone().add(V(0, Math.sin(p * Math.PI) * .05, 0)), { curl: .25, dy: .04, speed: 14 });
-        P.lean = .5;
+        // fingers under the long edge: lift it, roll the card over, let it fall face up
+        const edge = a.card ? a.card.position.clone().multiplyScalar(2).sub(a.pivot) : a.at;
+        P.r = this.reach(av, 'r', edge.add(V(0, .015, 0)), { curl: .15, dy: .02, speed: 24, f: [0, -.6, 1], pn: [-.4, -.9, 0] });
+        Object.assign(P, REACH_POSE);
+      } else if (a.kind === 'spread') {   // fingertips on the stack, sliding the cards apart
+        const s0 = this.boardSpot(0).add(V(-BOARD[0], 0, 0));
+        P.r = this.reach(av, 'r', s0.lerp(a.at, easeIO(p)).add(V(0, .01, 0)), { curl: .1, dy: .02, speed: 20, f: [0, -.5, 1], pn: [-.4, -.9, 0] });
+        Object.assign(P, REACH_POSE);
       } else if (a.kind === 'collect' || a.kind === 'push') {
         const from = a.kind === 'collect' ? a.at : POT_AT, to = a.kind === 'collect' ? POT_AT : a.at;
         const w = from.clone().lerp(to, easeIO(Math.min(1, p * 1.2)));
         P.r = this.reach(av, 'r', w.clone().add(this.polarA(this.dealerAngle(), .06)), { curl: .1, dy: .03, speed: 14, f: [0, -.1, 1], pn: [-.6, -.8, 0] });
-        P.lean = .55;
+        Object.assign(P, REACH_POSE);
       } else if (a.kind === 'shuffle') {
         P.r = this.reach(av, 'r', deck.clone().add(V(0, .04 * Math.abs(Math.sin(p * 18)), 0)), { curl: .45, dy: .07 });
       }
@@ -705,7 +757,7 @@ export class PokerScene {
       }
       // leaning in for a closer look at the board: still free to turn the head
       const zf = easeIO(Math.min(1, this.zoom)), pf = easeIO(Math.min(1, this.peekA));
-      y = lerp(y, 1.08, zf); z = lerp(z, .98, zf); pitch = lerp(pitch, -.72 - this.pitch * .8, zf);
+      y = lerp(y, 1.2, zf); z = lerp(z, .25, zf); pitch = lerp(pitch, -.5 - this.pitch * .8, zf);
       y = lerp(y, 1.08, pf); z = lerp(z, 1.5, pf); pitch = lerp(pitch, -.62, pf); yaw = lerp(yaw, 0, pf);   // head down low, looking under the lifted edges
       this.cam.position.set(0, y, z);
       this.cam.rotation.set(pitch, yaw, 0);
@@ -734,7 +786,7 @@ export class PokerScene {
         this.potLabel = textSprite([{ t: txt, s: 60, b: true, c: big > .5 ? '#ffd166' : '#ffe9a8' }], { h: 100, scale: .34 + .16 * big, bg: 'rgba(0,0,0,.6)', border: big > .5 ? '#ffd166' : null });
         this.world.add(this.potLabel);
       }
-      this.potLabel.visible = true; this.potLabel.position.copy(POT_AT).setY(TABLE_Y + .2 + .08 * big);
+      this.potLabel.visible = true; this.potLabel.position.copy(POT_AT).add(V(0, 0, .2)).setY(TABLE_Y + .07 + .05 * big);   // just in front of the pot, below the board
     } else this.potLabel.visible = false;
     this.spot.intensity = lerp(this.spot.intensity, 30 + big * 16, k(2));
     this.seatObjs.forEach(so => { if (so.betLabel?.userData.allIn) so.betLabel.scale.setScalar(.42 * (1 + Math.sin(t * 6) * .06)).setY(.42 * 100 / 512 * (1 + Math.sin(t * 6) * .06)); });
