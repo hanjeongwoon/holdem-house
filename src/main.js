@@ -67,6 +67,7 @@ async function startHosting(code, settings, tries = 0) {
     if (key === 'self') queueMicrotask(() => onMsg(structuredClone(msg)));
     else tr.send(key, msg);
   });
+  if (new URLSearchParams(location.search).get('net') === 'local') window.__host = host;   // tests only
   const hosted = store.get('khold-hosted', []); if (!hosted.includes(code)) { hosted.push(code); store.set('khold-hosted', hosted.slice(-10)); }
   conn = { send: m => host.onMsg('self', structuredClone(m)), close() { } };
   enterGame(code);
@@ -280,7 +281,10 @@ function render() {
   $('myChips').textContent = mine ? `${scene.chipsShown(mine.seat, mine.chips).toLocaleString()} 칩` + (hs?.bet ? ` · 베팅 ${hs.bet}` : '') : '관전 중';
   // my cards stay face down until I look at them ("카드 보기")
   $('myCards').replaceChildren(...(hs && !hs.folded ? hs.hole : []).map(c => { const el = cardEl(seen() ? c : '??', 'bc'); if (hi.includes(c)) el.classList.add('hi'); return el; }));
-  $('peekBtn').classList.toggle('hidden', !(hs && !hs.folded && h.stage !== 'showdown'));
+  const canSee = !!(hs && !hs.folded && h.stage !== 'showdown');
+  if (peekOn && (!canSee || h.num !== peekHandNum)) peek(false);   // folded, or a new hand: put the cards down
+  peekHandNum = h?.num;
+  $('peekBtn').classList.toggle('hidden', !canSee);
   let hn = '';
   if (hs && hs.hole.length === 2 && hs.hole[0] !== '??' && seen()) {
     if (h.board.length >= 3) hn = bestHand([...hs.hole, ...h.board]).name;
@@ -370,10 +374,10 @@ addEventListener('keydown', e => {
   if (k === 'r' && view?.legal?.canRaise) $('bRaise').click();
   if (k === 'b') toggleBoard();
   if (e.key === ' ') { e.preventDefault(); setZoom(!zoomOn); }
-  if (k === 'v' && !e.repeat) peek(true);
+  if (k === 'v' && !e.repeat) peek(!peekOn);
   const rk = /^[0-9]$/.test(e.key) && ['shrug', 'laugh', 'thumbs', 'taunt', 'cry', 'point', 'yawn', 'shush', 'slowclap', 'money'][+e.key]; if (rk) sendReact(rk);
 });
-addEventListener('keyup', e => { keys.delete(e.key.toLowerCase()); if (e.key.toLowerCase() === 'v') peek(false); });
+addEventListener('keyup', e => { keys.delete(e.key.toLowerCase()); });
 (function keyLoop() {
   requestAnimationFrame(keyLoop);
   if (!scene || !keys.size) return;
@@ -406,14 +410,14 @@ $('leave').onclick = () => {
 };
 $('avBtn').onclick = () => openAv();
 let zoomOn = false;
-// "카드 보기": hold to peek (or tap: a short look)
+// "카드 보기": a toggle. The cards stay lifted until you press it again (or the hand ends)
 const seen = () => view?.hand && (peekedHand === view.hand.num || view.hand.stage === 'showdown' || view.hand.tabled);
-let peekT = 0;
-function peek(on) { clearTimeout(peekT); scene?.setPeek(on); $('peekBtn').setAttribute('aria-pressed', on); }
-$('peekBtn').addEventListener('pointerdown', e => { e.preventDefault(); peek(true); $('peekBtn').dataset.t = performance.now(); });
-$('peekBtn').addEventListener('pointerup', () => { if (performance.now() - +$('peekBtn').dataset.t < 300) peekT = setTimeout(() => peek(false), 2200); else peek(false); });
-$('peekBtn').addEventListener('pointerleave', () => { if (performance.now() - +$('peekBtn').dataset.t >= 300) peek(false); });
-$('peekBtn').addEventListener('keydown', e => { if (e.key === 'Enter') { peek(true); peekT = setTimeout(() => peek(false), 2200); } });
+let peekOn = false, peekHandNum = -1;
+function peek(on) {
+  peekOn = !!on; scene?.setPeek(peekOn); const b = $('peekBtn');
+  b.setAttribute('aria-pressed', peekOn); b.firstChild.textContent = peekOn ? '카드 덮기 ' : '카드 보기 ';
+}
+$('peekBtn').addEventListener('click', () => peek(!peekOn));
 function setZoom(v) { zoomOn = v; scene?.setZoom(v); $('zoomBtn').setAttribute('aria-pressed', v); }
 $('zoomBtn').onclick = () => setZoom(!zoomOn);
 

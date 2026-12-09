@@ -225,6 +225,7 @@ function advance(t) {
   if (h.pending) return;
   if (live(t).length <= 1) return finish(t);
   const actors = Object.keys(h.seats).map(Number).filter(s => canAct(t, s));
+  h.gathered = Object.values(h.seats).filter(x => x.bet > 0).length;   // how many bets the dealer rakes in (pacing)
   for (const s in h.seats) { h.seats[s].bet = 0; h.seats[s].acted = false; h.seats[s].actedBet = -1; if (!h.seats[s].folded && !h.seats[s].allIn) h.seats[s].lastAction = ''; }
   h.currentBet = 0; h.minRaise = t.settings.bb;
   if (actors.length <= 1) h.tabled = true; // nobody left to act: cards are turned face up, the board runs out

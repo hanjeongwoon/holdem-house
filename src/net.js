@@ -182,7 +182,7 @@ function localHost(code, h) {
     if (alive.has(from)) h.onMsg(from, msg);
   };
   const iv = setInterval(() => {
-    for (const [k, ts] of alive) if (Date.now() - ts > 8000) { alive.delete(k); h.onClose?.(k); }
+    for (const [k, ts] of alive) if (Date.now() - ts > 30000) { alive.delete(k); h.onClose?.(k); }   // (test transport: busy tabs ping late)
   }, 2000);
   return Promise.resolve({
     send(key, msg) { ch.postMessage({ to: key, msg }); },

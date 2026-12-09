@@ -46,15 +46,16 @@ export class RoomHost {
     if (!h || !h.pending || h.stage === 'showdown' || this.paceTimer) return;
     const run = h.tabled;
     const ms = { preflop: run ? 2800 : 1500, flop: run ? 3600 : 2400, turn: run ? 4800 : 3000, river: run ? 4400 : 1200 }[h.stage] ?? 1500;
+    const rakeMs = h.gathered ? 700 + 800 * h.gathered : 0, extra = Math.max(0, rakeMs + 200 - ms);   // the dealer rakes the bets in first
     const num = h.num;
     this.paceTimer = setTimeout(() => {
       this.paceTimer = null;
       const h2 = this.t.hand;
       if (!h2 || h2.num !== num || !h2.pending) return;
       P.dealStreet(this.t);
-      if (h2.toAct >= 0) h2.turnStarted = Date.now() + ({ flop: 2000, turn: 1600, river: 2400 }[h2.stage] ?? 1500); // the clock starts once the dealer has turned the card(s)
+      if (h2.toAct >= 0) h2.turnStarted = Date.now() + extra + ({ flop: 2000, turn: 1600, river: 2400 }[h2.stage] ?? 1500); // the clock starts once the dealer has turned the card(s)
       this.pushState();
-      if (h2.stage === 'showdown') this.scheduleNext(3200); // the last card is still being turned when the pot is decided
+      if (h2.stage === 'showdown') this.scheduleNext(3200 + extra); // the last card is still being turned when the pot is decided
     }, ms);
   }
   pushAvatars(key) {

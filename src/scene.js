@@ -92,7 +92,8 @@ function glowSprite(color, size, op = .8) {
 // ---------- chips ----------
 const DENOMS = [[25000, '#2f8fb5'], [5000, '#c23a7a'], [1000, '#d4a017'], [500, '#6a2fa8'], [100, '#1b1b1d'], [25, '#1d7f46'], [5, '#b5202a'], [1, '#e9e5da']];
 // how many chips an amount should look like: grows with the amount (in big blinds), so 10,000 looks clearly bigger than 1,000
-const chipCount = (amount, bb, cap) => Math.max(1, Math.min(cap, Math.round(3.2 * Math.pow(Math.max(1, amount / Math.max(1, bb)), .55))));
+// (big amounts get bigger chips rather than ever more of them, so a stack stays a few neat columns)
+const chipCount = (amount, bb, cap) => Math.max(1, Math.min(cap, Math.round(3 * Math.pow(Math.max(1, amount / Math.max(1, bb)), .45))));
 const CHIP_R = .026, CHIP_H = .0062;
 const chipGeo = new THREE.CylinderGeometry(CHIP_R, CHIP_R, CHIP_H, 28);
 const chipMatCache = new Map();
@@ -127,20 +128,21 @@ function breakdown(amount, target = 26, cap = 90) {
 function chipPile(amount, layout = 'row', opts = {}) {
   const g = new THREE.Group(); g.userData.amount = amount;
   if (amount <= 0) return g;
-  const cap = opts.cap ?? (layout === 'pile' ? 220 : 170);
+  const cap = opts.cap ?? (layout === 'pile' ? 90 : 64);
   const n = breakdown(amount, chipCount(amount, opts.bb || 20, cap), cap);
-  const cols = []; const H = opts.colH ?? 20;
-  DENOMS.forEach(([, c], i) => { let k = n[i]; while (k > 0) { cols.push([c, Math.min(H, k)]); k -= H; } });
+  // columns of one colour each; the few odd chips of small denominations go together on one short mixed column
+  const cols = []; const H = opts.colH ?? 20, odds = [];
+  DENOMS.forEach(([, c], i) => { let k = n[i]; if (k > 0 && k < 4 && layout === 'row') { for (let j = 0; j < k; j++) odds.push(c); return; } while (k > 0) { const m = Math.min(H, k); cols.push(Array(m).fill(c)); k -= m; } });
+  for (let i = 0; i < odds.length; i += H) cols.push(odds.slice(i, i + H));
   const pos = [], sp = CHIP_R * 2.15;
   if (layout === 'row') { const per = Math.max(2, Math.ceil(cols.length / 2)); cols.forEach((_, i) => pos.push([((i % per) - (per - 1) / 2) * sp, Math.floor(i / per) * sp])); }
   else { let ring = 0, idx = 0; cols.forEach(() => { if (idx === 0 && ring === 0) { pos.push([0, 0]); ring = 1; idx = 0; return; } const m = 6 * ring, a = idx / m * Math.PI * 2 + ring * .3; pos.push([Math.cos(a) * sp * ring, Math.sin(a) * sp * ring]); if (++idx >= m) { ring++; idx = 0; } }); }
-  const byCol = new Map();
-  cols.forEach(([c, k], i) => { if (!byCol.has(c)) byCol.set(c, []); byCol.get(c).push([pos[i], k]); });
+  const byCol = new Map();   // colour -> [[x, z, height index]]
+  cols.forEach((col, i) => col.forEach((c, h) => { if (!byCol.has(c)) byCol.set(c, []); byCol.get(c).push([pos[i][0], pos[i][1], h]); }));
   const M = new THREE.Matrix4(), q = new THREE.Quaternion(), s1 = V(1, 1, 1);
   for (const [c, list] of byCol) {
-    const count = list.reduce((a, [, k]) => a + k, 0);
-    const im = new THREE.InstancedMesh(chipGeo, chipMats(c), count); let j = 0;
-    for (const [[px, pz], k] of list) for (let h = 0; h < k; h++) {
+    const im = new THREE.InstancedMesh(chipGeo, chipMats(c), list.length); let j = 0;
+    for (const [px, pz, h] of list) {
       q.setFromAxisAngle(V(0, 1, 0), Math.random() * 6.28);
       M.compose(V(px + (Math.random() - .5) * .0016, CHIP_H / 2 + h * CHIP_H, pz + (Math.random() - .5) * .0016), q, s1); im.setMatrixAt(j++, M);
     }
@@ -183,6 +185,14 @@ export class PokerScene {
     this.deck = new THREE.Mesh(new THREE.BoxGeometry(HOLE[0], .022, HOLE[1]), [cardSide(), cardSide(), cardMatTop(), cardSide(), cardSide(), cardSide()]);
     this.deck.castShadow = true; this.world.add(this.deck);
     this.burnG = new THREE.Group(); this.world.add(this.burnG);
+    // the chip rake: a dark wooden stick with a flat brass-edged head
+    const wood = new THREE.MeshStandardMaterial({ color: 0x3a2312, roughness: .5 });
+    this.rakeStick = new THREE.Mesh(new THREE.CylinderGeometry(.007, .009, 1, 10), wood); this.rakeStick.castShadow = true;
+    this.rakeTip = new THREE.Group();
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(.2, .022, .012), wood); blade.position.y = .011; blade.castShadow = true;
+    const edge = new THREE.Mesh(new THREE.BoxGeometry(.2, .004, .014), new THREE.MeshStandardMaterial({ color: 0xc9a24a, metalness: .7, roughness: .3 })); edge.position.y = .002;
+    this.rakeTip.add(blade, edge); this.world.add(this.rakeStick, this.rakeTip);
+    this.rakeHead = V();
     this.bindControls();
     const ro = this.ro = new ResizeObserver(() => this.resize()); ro.observe(canvas);
     this.resize();
@@ -491,7 +501,7 @@ export class PokerScene {
   dealBoard(board, h) {
     const start = this.board.length, n = board.length - start;
     const slow = h.tabled, river = start === 4, flop = start === 0;
-    let d = .1;
+    let d = Math.max(.1, (this.gatherEnd || 0) - this.T + .15);   // the bets are raked in before the next card comes
     // burn
     const burn = flatCard('??', BOARD); burn.rotation.order = 'YXZ'; burn.rotation.z = Math.PI; this.tableG.add(burn);
     const bto = this.burnG.position.clone().add(V(0, .002 + this.burnG.children.length * .001, 0));
@@ -547,7 +557,7 @@ export class PokerScene {
     so.bet = bet;
     if (bet <= prev) return;               // a drop to 0 is handled by gather()
     const add = bet - prev, allIn = hs?.allIn;
-    const g = chipPile(add, 'pile', { bb: this.bb, cap: allIn ? 160 : 90, colH: allIn ? 16 : 10 });
+    const g = chipPile(add, 'pile', { bb: this.bb, cap: allIn ? 80 : 48, colH: allIn ? 16 : 10 });
     const from = this.stackSpot(seat), to = this.betSpot(seat).add(this.polar(seat, 0, 0, (Math.random() - .5) * .06)).setY(TABLE_Y);
     if (so.betG) to.copy(so.betG.position).add(V((Math.random() - .5) * .05, 0, (Math.random() - .5) * .05));
     g.position.copy(from); this.tableG.add(g);
@@ -563,49 +573,108 @@ export class PokerScene {
     if (allIn) this.onFx('allin', .2);
   }
   // street over: the dealer sweeps everyone's bets into the middle
-  gather(potNow) {
-    const groups = [];
-    this.seatObjs.forEach(so => { if (so.betChips?.length) groups.push(...so.betChips); so.betChips = []; so.betG = null; so.bet = 0; if (so.betLabel) { so.g.remove(so.betLabel); so.betLabel = null; } });
-    const prevPot = this.potG;
-    const delay = .5;
-    groups.forEach((g, i) => {
-      const from = g.position.clone(), to = POT_AT.clone().add(V((Math.random() - .5) * .08, 0, (Math.random() - .5) * .08));
-      this.tween(.55, delay + i * .06, p => g.position.lerpVectors(from, to, easeIO(p)), () => this.tableG.remove(g));
-      this.dealerDo('collect', from, delay + i * .06 - .1, .5);
-    });
-    const done = delay + groups.length * .06 + .55;
-    this.pot = potNow;
-    this.tween(.01, groups.length ? done : 0, () => { }, () => {
-      if (prevPot) this.tableG.remove(prevPot);
-      this.potG = chipPile(potNow, 'pile', { bb: this.bb }); this.potG.position.copy(POT_AT); this.tableG.add(this.potG);
-    });
-    if (groups.length) this.onSfx('chipCollect', delay + .3);
+  // ---- the dealer's chip rake: a long wooden stick he uses to bring bets in and push pots out. The chips stay
+  // in front of its head the whole way, so they never slide on their own.
+  rakeRest() { return this.polarA(this.dealerAngle(), 1.0, TABLE_Y + .012, -.5); }
+  // steps: [{ to, dur, carry: [groups] }]; returns when (from now) the rake is back at rest
+  rakeRun(steps, delay = 0) {
+    let t = Math.max(delay, (this.rakeFree || 0) - this.T);   // one rake: queue behind whatever it is doing
+    let from = this.rakeRest();
+    const all = [...steps, { to: this.rakeRest(), dur: .35 }];
+    const start = t;
+    for (const st of all) {
+      const f = from.clone(), to = st.to.clone().setY(TABLE_Y + .012), carry = st.carry || [];
+      let offs = null;
+      this.tween(st.dur, t, p => {
+        const e = easeIO(p);
+        this.rakeHead.lerpVectors(f, to, e);
+        if (carry.length) {
+          if (!offs) offs = carry.map(g => g.position.clone().sub(f));   // the chips keep their places in front of the head
+          carry.forEach((g, i) => { g.visible = true; g.position.copy(this.rakeHead).add(offs[i]).setY(TABLE_Y); });
+        }
+      }, st.done);
+      t += st.dur; from = to;
+    }
+    if (!(this.T < (this.rakeFree || 0))) this.rakeFrom = this.T + start;   // (a queued run extends the busy window)
+    this.rakeFree = this.T + t;
+    return t;
   }
-  // showdown: the dealer pushes each pot share to its winner; the winner pulls it in with both arms
+  updateRake() {
+    const on = this.T >= (this.rakeFrom || 0) - .3 && this.T < (this.rakeFree || 0) + .3;
+    if (!on) this.rakeHead.copy(this.rakeRest());
+    // the stick runs from the dealer's right hand to the head; at rest it lies on the felt by his right side
+    const hand = on ? this.dealerPalm() : this.polarA(this.dealerAngle(), 1.16, TABLE_Y + .014, -.42);
+    const head = this.rakeHead.clone(), d = head.clone().sub(hand), L = d.length();
+    this.rakeStick.position.copy(hand).addScaledVector(d, .5);
+    this.rakeStick.quaternion.setFromUnitVectors(V(0, 1, 0), d.clone().normalize());
+    this.rakeStick.scale.set(1, L, 1);
+    this.rakeTip.position.copy(head);
+    this.rakeTip.rotation.set(0, Math.atan2(d.x, d.z), 0);
+    return on;
+  }
+  // a point just past `at`, seen from `toward` (where the rake goes in behind the chips)
+  behind(at, toward, k = .09) { const d = at.clone().sub(toward).setY(0); if (d.lengthSq() < 1e-6) d.set(0, 0, 1); return at.clone().add(d.normalize().multiplyScalar(k)).setY(TABLE_Y); }
+
+  // street over: the dealer rakes each player's bet in to the pot, one player at a time
+  gather(potNow) {
+    const bySeat = [];
+    this.seatObjs.forEach(so => { if (so.betChips?.length) bySeat.push(so.betChips); so.betChips = []; so.betG = null; so.bet = 0; if (so.betLabel) { so.g.remove(so.betLabel); so.betLabel = null; } });
+    this.pot = potNow;
+    const prevPot = this.potG;
+    const build = () => { if (prevPot) this.tableG.remove(prevPot); if (this.potG && this.potG !== prevPot) this.tableG.remove(this.potG); this.potG = chipPile(potNow, 'pile', { bb: this.bb }); this.potG.position.copy(POT_AT); this.tableG.add(this.potG); };
+    if (!bySeat.length) { build(); return 0; }
+    const steps = this.rakeSteps(bySeat);
+    steps[steps.length - 1].done = build;
+    const end = this.rakeRun(steps, .35);
+    this.gatherEnd = this.T + end;
+    return end;
+  }
+  // rake steps that bring each group of chips in to the pot
+  rakeSteps(bySeat) {
+    const steps = [];
+    bySeat.forEach(groups => {
+      const c = groups.reduce((a, g) => a.add(g.position), V()).multiplyScalar(1 / groups.length);
+      const far = groups.reduce((m, g) => Math.max(m, g.position.distanceTo(c)), 0);
+      const reach = this.behind(c, POT_AT, .1 + far);
+      steps.push({ to: reach, dur: .3 + reach.distanceTo(this.rakeRest()) * .05 });
+      steps.push({ to: this.behind(POT_AT, c, .06), dur: .45, carry: groups, done: () => { groups.forEach(g => this.tableG.remove(g)); this.onSfx('chipCollect', 0); } });
+    });
+    return steps;
+  }
+  // showdown: the pot is split into the winners' shares, and the dealer rakes each share out to its winner,
+  // who pulls it in with both arms
   payout(h, view) {
     const winners = [...new Set(h.results.pots.flatMap(p => p.winners))];
     const share = {}; for (const p of h.results.pots) for (const w of p.winners) share[w] = (share[w] || 0) + Math.floor(p.amount / p.winners.length);
-    // bets still out on the felt (everyone folded) join the pot first
-    const loose = []; this.seatObjs.forEach(so => { if (so.betChips?.length) loose.push(...so.betChips); so.betChips = []; if (so.betLabel) { so.g.remove(so.betLabel); so.betLabel = null; } });
     // a run-out decides the pot while the last card is still turning: wait for it, and hold the emotions too
-    const wait = Math.max(0, (this.boardDoneAt || 0) - this.T);
+    const wait = Math.max(0, (this.boardDoneAt || 0) - this.T, (this.gatherEnd || 0) - this.T);
     this.seatObjs.forEach(so => { if (so.emoteAt) so.emoteAt += wait; });
-    const t0 = wait + (h.results.hands && Object.keys(h.results.hands).length ? 1.6 : .7);
-    loose.forEach(g => { const f = g.position.clone(); this.tween(.5, .2, p => g.position.lerpVectors(f, POT_AT, easeIO(p)), () => this.tableG.remove(g)); });
-    if (this.potG) { const pg = this.potG; this.tween(.01, t0, () => { }, () => this.tableG.remove(pg)); this.potG = null; }
+    let t0 = wait + (h.results.hands && Object.keys(h.results.hands).length ? 1.4 : .5);
+    // bets still out on the felt (everyone folded) are raked in first
+    const loose = []; this.seatObjs.forEach(so => { if (so.betChips?.length) loose.push(so.betChips); so.betChips = []; if (so.betLabel) { so.g.remove(so.betLabel); so.betLabel = null; } });
+    if (loose.length) t0 = Math.max(t0, this.rakeRun(this.rakeSteps(loose), .2));
+    // the pot becomes one pile per winner, side by side where the pot was
+    const piles = winners.map((w, k) => {
+      const g = chipPile(share[w] || 0, 'pile', { bb: this.bb }); g.visible = false; this.tableG.add(g);
+      const toW = this.polar(w, .78, TABLE_Y).sub(POT_AT).setY(0).normalize();
+      g.position.copy(POT_AT).addScaledVector(toW, winners.length > 1 ? .09 : 0);
+      return g;
+    });
+    // (the street's bets may still be on their way in: take whatever pot pile is there by then)
+    this.tween(.01, t0 - .05, () => { }, () => { if (this.potG) this.tableG.remove(this.potG); this.potG = null; piles.forEach(g => g.visible = true); });
+    const steps = [];
     winners.forEach((w, k) => {
       const so = this.seatObjs[w]; if (!so) return;
       so.holdStack = true;                         // keep the old stack until the chips arrive
-      const g = chipPile(share[w] || 0, 'pile', { bb: this.bb }); g.position.copy(POT_AT); g.visible = false; this.tableG.add(g);
-      const near = this.polar(w, .78, TABLE_Y), home = this.stackSpot(w);
-      const d0 = t0 + k * .25;
-      this.dealerDo('push', near, d0, .7);
-      this.tween(.7, d0, p => { g.visible = true; g.position.lerpVectors(POT_AT, near, easeIO(p)); });
-      this.onSfx('chipPush', d0 + .1);
-      const tRake = d0 + .9;
-      this.tween(.01, tRake, () => { }, () => { so.act = { kind: 'rake', t0: this.T, dur: 1.5, from: near, to: home, g }; this.onSfx('sweep', .35); });
-      this.tween(.8, tRake + .45, p => g.position.lerpVectors(near, home, easeIO(p)), () => { this.tableG.remove(g); so.holdStack = false; so.shown = -1; this.update(this.view, this.myId); this.onFx('board', 0); });
+      const g = piles[k], near = this.polar(w, .74, TABLE_Y), home = this.stackSpot(w);
+      steps.push({ to: this.behind(g.position, near, .1), dur: .35 });
+      steps.push({ to: this.behind(near, POT_AT, -.08), dur: .6, carry: [g], done: () => {
+        this.onSfx('sweep', .25);
+        so.act = { kind: 'rake', t0: this.T, dur: 1.5, from: near, to: home, g };
+        this.tween(.8, .45, p => g.position.lerpVectors(near, home, easeIO(p)), () => { this.tableG.remove(g); so.holdStack = false; so.shown = -1; this.update(this.view, this.myId); this.onFx('board', 0); });
+      } });
     });
+    if (steps.length) { this.rakeRun(steps, t0); this.onSfx('chipPush', t0 + .4); }
     this.potShown = 0;
   }
 
@@ -689,6 +758,11 @@ export class PokerScene {
     P.l = this.reach(av, 'l', deck.clone().add(this.polarA(this.dealerAngle(), .02, 0, .02)), { curl: .45, dy: .06, f: [-.3, -.3, 1] });
     P.r = this.reach(av, 'r', this.polarA(this.dealerAngle(), 1.12, TABLE_Y, -.14), { curl: .3, dy: .07 });
     // who is acting: look at them
+    if (this.raking) {   // working the rake: the right hand holds the stick end and follows the head
+      P.r = this.reach(av, 'r', this.rakeHead.clone().setY(TABLE_Y + .14), { curl: .7, dy: .02, speed: 16, f: [0, -.4, 1], pn: [-.3, -.9, 0] });
+      const [y, p] = this.lookAt(av, this.rakeHead); Object.assign(P, REACH_POSE, { yaw: y, pitch: p * .8 });
+      R.apply(P, this.dt); return;
+    }
     const h = this.view?.hand;
     if (h && h.toAct >= 0) { const [y, p] = this.lookAt(av, this.polar(h.toAct, AV_R, 1.3)); P.yaw = y; P.pitch = p * .6; }
     this.dq = this.dq.filter(a => t < a.t0 + a.dur + .2);
@@ -753,7 +827,7 @@ export class PokerScene {
       if (e) {
         const tau = t - e.t0, env = Math.min(1, tau * 3);
         if (e.type === 'win') y += Math.abs(Math.sin(tau * (6 + 5 * e.i))) * .05 * e.i * env;
-        else pitch -= (.08 + .2 * e.i) * env;
+        else pitch -= (.03 + .07 * e.i) * env;   // a small drop of the head: more and you stare at your own lap
       }
       // leaning in for a closer look at the board: still free to turn the head
       const zf = easeIO(Math.min(1, this.zoom)), pf = easeIO(Math.min(1, this.peekA));
@@ -791,6 +865,7 @@ export class PokerScene {
     this.spot.intensity = lerp(this.spot.intensity, 30 + big * 16, k(2));
     this.seatObjs.forEach(so => { if (so.betLabel?.userData.allIn) so.betLabel.scale.setScalar(.42 * (1 + Math.sin(t * 6) * .06)).setY(.42 * 100 / 512 * (1 + Math.sin(t * 6) * .06)); });
     // ---- the dealer ----
+    this.raking = this.updateRake();
     this.dealerPose(t);
     // ---- players ----
     this.seatObjs.forEach((so, i) => {
@@ -836,6 +911,7 @@ export class PokerScene {
           for (const sd of ['l', 'r']) {
             const side = this.polar(i, 0, 0, (sd === 'l' ? -1 : 1) * .12);
             const tgt = p < .3 ? ac.from.clone().lerp(ac.from.clone().add(this.polar(i, -.12, 0)), ph) : gp.clone().add(this.polar(i, -.06, 0));
+            if (i === this.mySeat) { const r = Math.hypot(tgt.x, tgt.z); if (r > .86) { tgt.x *= .86 / r; tgt.z *= .86 / r; } }   // my own hands stop short of my face
             P[sd] = this.reach(a, sd, tgt.add(side), { curl: .2, dy: .045, f: [-.9, -.1, .45], pn: [-.2, -.9, 0], pole: [.9, .1, -.4], speed: 12 });
           }
           P.lean = .55 - .2 * p; P.pitch = .45;
