@@ -625,8 +625,8 @@ export class PokerScene {
     if (!bySeat.length) { build(); return 0; }
     const steps = this.rakeSteps(bySeat);
     steps[steps.length - 1].done = build;
-    const end = this.rakeRun(steps, .15);
-    this.gatherEnd = this.T + end - .3;   // the next card may come while the rake goes back to rest
+    const end = this.rakeRun(steps, .35);
+    this.gatherEnd = this.T + end;
     return end;
   }
   // rake steps that bring each group of chips in to the pot
@@ -636,8 +636,8 @@ export class PokerScene {
       const c = groups.reduce((a, g) => a.add(g.position), V()).multiplyScalar(1 / groups.length);
       const far = groups.reduce((m, g) => Math.max(m, g.position.distanceTo(c)), 0);
       const reach = this.behind(c, POT_AT, .1 + far);
-      steps.push({ to: reach, dur: .2 + reach.distanceTo(this.rakeRest()) * .04 });
-      steps.push({ to: this.behind(POT_AT, c, .06), dur: .32, carry: groups, done: () => { groups.forEach(g => this.tableG.remove(g)); this.onSfx('chipCollect', 0); } });
+      steps.push({ to: reach, dur: .3 + reach.distanceTo(this.rakeRest()) * .05 });
+      steps.push({ to: this.behind(POT_AT, c, .06), dur: .45, carry: groups, done: () => { groups.forEach(g => this.tableG.remove(g)); this.onSfx('chipCollect', 0); } });
     });
     return steps;
   }

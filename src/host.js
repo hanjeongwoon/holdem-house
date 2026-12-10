@@ -54,7 +54,7 @@ export class RoomHost {
     if (!h || !h.pending || h.stage === 'showdown' || this.paceTimer) return;
     const run = h.tabled;
     const ms = { preflop: run ? 2800 : 1500, flop: run ? 3600 : 2400, turn: run ? 4800 : 3000, river: run ? 4400 : 1200 }[h.stage] ?? 1500;
-    const rakeMs = h.gathered ? 350 + 480 * h.gathered : 0, extra = Math.max(0, rakeMs + 200 - ms);   // the dealer rakes the bets in first
+    const rakeMs = h.gathered ? 700 + 800 * h.gathered : 0, extra = Math.max(0, rakeMs + 200 - ms);   // the dealer rakes the bets in first
     const num = h.num;
     this.paceTimer = setTimeout(() => {
       this.paceTimer = null;
