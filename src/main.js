@@ -163,9 +163,10 @@ function onFx(k, d) {
   else if (k === 'allin') duck(.25, 2.5, d);
   else if (k === 'suspense') duck(.4, 1.2, Math.max(0, d - 1.2));
   else if (k === 'board') render();
+  else if (k === 'paid') conn?.send({ t: 'paid', num: d });
 }
 let peekedHand = -1;
-let tableSettled = true;
+let tableSettled = true, settledSent = '';
 function settled() { const h = view?.hand; if (!h || !scene) return true; return scene.T > (scene.dealEnd || 0) && scene.shownBoard().length >= h.board.length; }
 function onReact(m) {
   const kind = String(m.kind), text = String(m.text || '');
@@ -296,6 +297,8 @@ function render() {
   // the buttons come up once the dealer is done: your cards have landed and every board card is turned
   tableSettled = settled();
   const la = tableSettled ? view.legal : null;
+  // my turn and everything is dealt on my screen: tell the host to start my clock
+  if (la && h0) { const key = `${h0.num}|${h0.stage}|${h0.toAct}`; if (key !== settledSent) { settledSent = key; conn?.send({ t: 'settled', key }); } }
   $('acts').classList.toggle('hidden', !la);
   if (la) {
     $('bCall').textContent = la.canCheck ? '체크 (C)' : `콜 ${la.toCall.toLocaleString()} (C)`;

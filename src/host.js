@@ -4,6 +4,8 @@ import { sanitize } from './avatar.js';
 
 const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
 
+const turnKey = h => `${h.num}|${h.stage}|${h.toAct}`;
+
 export class RoomHost {
   constructor(code, settings, transportSend) {
     this.code = code;
@@ -34,7 +36,13 @@ export class RoomHost {
   pushState() {
     const h = this.t.hand;
     let turnLeft = 0;
-    if (h && h.toAct >= 0) { const p = P.playerAt(this.t, h.toAct); turnLeft = (p && p.connected ? this.t.settings.turnSeconds : 2) * 1000 - (Date.now() - h.turnStarted); }
+    if (h && h.toAct >= 0) {
+      const p = P.playerAt(this.t, h.toAct), limit = (p && p.connected ? this.t.settings.turnSeconds : 2) * 1000;
+      // a new turn: the clock waits until that player's own screen has finished dealing (they tell us: 'settled')
+      const key = turnKey(h);
+      if (key !== this.turnKey) { this.turnKey = key; h.waitSettle = !!(p && p.connected); h.settleSince = Date.now(); }
+      turnLeft = h.waitSettle ? limit : limit - (Date.now() - h.turnStarted);
+    }
     const watchers = [...this.watchers.entries()].sort((a, b) => a[1].joined - b[1].joined).map(([id, w]) => ({ id, nick: w.nick }));
     this.each((k, pid) => this.send(k, { t: 'state', v: P.viewFor(this.t, pid), running: this.running, locked: !!this.started, host: this.hostPid, turnLeft, watchers }));
     this.pace();
@@ -46,7 +54,7 @@ export class RoomHost {
     if (!h || !h.pending || h.stage === 'showdown' || this.paceTimer) return;
     const run = h.tabled;
     const ms = { preflop: run ? 2800 : 1500, flop: run ? 3600 : 2400, turn: run ? 4800 : 3000, river: run ? 4400 : 1200 }[h.stage] ?? 1500;
-    const rakeMs = h.gathered ? 700 + 800 * h.gathered : 0, extra = Math.max(0, rakeMs + 200 - ms);   // the dealer rakes the bets in first
+    const rakeMs = h.gathered ? 350 + 480 * h.gathered : 0, extra = Math.max(0, rakeMs + 200 - ms);   // the dealer rakes the bets in first
     const num = h.num;
     this.paceTimer = setTimeout(() => {
       this.paceTimer = null;
@@ -113,6 +121,19 @@ export class RoomHost {
     const inHand = p && this.t.hand && this.t.hand.stage !== 'showdown' && this.t.hand.seats[p.seat];
     switch (m.t) {
       case 'act': if (p) this.doAct(p.seat, { type: String(m.type), amount: +m.amount }); break;
+      case 'settled': {   // the player to act has all the cards in front of them: their clock starts now
+        const h = this.t.hand;
+        if (p && h && h.waitSettle && h.toAct === p.seat && m.key === turnKey(h)) { h.waitSettle = false; h.turnStarted = Date.now(); this.pushState(); }
+        break;
+      }
+      case 'paid': {   // the host's own table has finished paying the pot out: the next hand can come
+        const h = this.t.hand;
+        if (key === 'self' && h && h.stage === 'showdown' && m.num === h.num && this.nextTimer) {
+          clearTimeout(this.nextTimer);
+          this.nextTimer = setTimeout(() => { this.nextTimer = null; this.maybeNext(); }, Math.max(2500, (this.showdownAt || 0) + 5000 - Date.now()));
+        }
+        break;
+      }
       case 'post': {
         const text = clean(m.text, 400); if (!text) return;
         this.posts.push({ id: Math.random().toString(36).slice(2, 10), pid, nick: me?.nick || '?', avatar: me ? { ...me.avatar, faceImg: '' } : null, text, ts: Date.now() });
@@ -229,9 +250,12 @@ export class RoomHost {
     if (this.t.hand.stage === 'showdown') this.scheduleNext();
   }
 
+  // the next hand starts a moment after the pot has been paid out on the host's screen ('paid'); this timer is
+  // only the fallback for a host whose tab is in the background
   scheduleNext(extra = 0) {
-    clearTimeout(this.nextTimer);
-    this.nextTimer = setTimeout(() => { this.nextTimer = null; this.maybeNext(); }, 7000 + extra);
+    clearTimeout(this.nextTimer); this.showdownAt = Date.now();
+    const winners = new Set((this.t.hand?.results?.pots || []).flatMap(p => p.winners)).size;
+    this.nextTimer = setTimeout(() => { this.nextTimer = null; this.maybeNext(); }, 12000 + extra + 1500 * Math.max(0, winners - 1));
   }
 
   // blinds / start chips / timer. A new start-chip amount also resets the stacks of everyone who still has the old
@@ -272,6 +296,10 @@ export class RoomHost {
     const h = this.t.hand;
     if (!h || h.stage === 'showdown' || h.toAct < 0) return;
     const p = P.playerAt(this.t, h.toAct);
+    if (h.waitSettle) {   // still dealing on their screen; if we never hear back (a stuck tab), start after 15 s anyway
+      if (Date.now() - h.settleSince > 15000 || !(p && p.connected)) { h.waitSettle = false; h.turnStarted = Date.now(); this.pushState(); }
+      return;
+    }
     const limit = (p && p.connected ? this.t.settings.turnSeconds : 2) * 1000;
     if (Date.now() - h.turnStarted > limit) {
       const la = P.legalActions(this.t, h.toAct);
